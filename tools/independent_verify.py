@@ -83,6 +83,7 @@ ENTRY_CORE_FIELDS = (
 class VerificationFailure(Exception):
     """A check did not pass — the message is safe to print (no secret data)."""
 
+
 # ============================================================ primitives
 def canonical_json(obj) -> str:
     """Canonical JSON: sorted keys, compact separators, UTF-8, no escapes
@@ -171,6 +172,7 @@ def _is_hex(s, length=None) -> bool:
         return False
     return all(c in "0123456789abcdef" for c in s)
 
+
 # ============================================================ log verification
 def verify_log(log_path: Path, pubkey: bytes) -> dict:
     """Verify the whole log: per-entry structure, chain linkage, pinned
@@ -231,6 +233,7 @@ def verify_log(log_path: Path, pubkey: bytes) -> dict:
     return {"entries": len(entries), "head": prev_hash,
             "message": (f"chain + signatures verified for "
                         f"{len(entries)} entries")}
+
 
 # ============================================================ bundle verification
 def verify_bundle(bundle_dir: Path, pubkey: bytes,
@@ -342,6 +345,7 @@ def verify_bundle(bundle_dir: Path, pubkey: bytes,
                     f"entry signature verified; {log_msg}"),
     }
 
+
 # ============================================================ report verification
 def _seed_material(seed) -> bytes:
     """The published seed-to-key-material rule (audit recipe): a >=64-char
@@ -382,7 +386,7 @@ def derive_audit_public_key(seed) -> bytes:
 
 def verify_audit_block(report: dict, findings, audit: dict) -> None:
     """The per-run audit block: root over canonical findings + Ed25519 over
-    sha256(run_id \\0 root \\0 count \\0 header_canonical) with the keypair
+    sha256(run_id \0 root \0 count \0 header_canonical) with the keypair
     HKDF-derived from the PUBLIC run seed."""
     root = merkle_root_from_findings(findings)
     if root != audit.get("merkle_root"):
@@ -396,9 +400,9 @@ def verify_audit_block(report: dict, findings, audit: dict) -> None:
     header = _audit_header(report)
     for part in (str(report.get("run_id", "")), root, str(int(count)),
                  header):
-        if "\\x00" in part:
+        if "\x00" in part:
             raise VerificationFailure("NUL byte in a signed field")
-    digest = hashlib.sha256(b"\\x00".join(
+    digest = hashlib.sha256(b"\x00".join(
         p.encode("utf-8") for p in
         [str(report.get("run_id", "")), root, str(int(count)),
          header])).digest()
@@ -430,6 +434,7 @@ def verify_report(report_path: Path) -> dict:
             "message": (f"report audit block verified: Merkle root over "
                         f"{len(findings)} canonical findings + per-run "
                         f"Ed25519 signature")}
+
 
 # ============================================================ CLI
 def main(argv=None) -> int:
