@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: Security vulnerability in Burhan itself
-    url: https://github.com/mememamaly-oss/burhan/security/advisories/new
-    about: Please use private vulnerability reporting (see SECURITY.md) — never a public issue.
-  - name: Questions / usage help
-    url: https://github.com/mememamaly-oss/burhan/discussions
-    about: Ask questions and get help using Burhan.
