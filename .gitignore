@@ -30,3 +30,16 @@ CAPABILITY_MATRIX.md
 *.key
 id_rsa*
 download/phaseC/secret/
+
+# إعادة بناء 2026-11-29: منع تراكم مخرجات الفحص والتقارير داخل المستودع —
+# هذه مسارات مخارج أدوات لا كود. النسخ الكاملة محفوظة في وسم
+# backup/pre-clean-2026-11-28 وفرع archive/burhan-before-cleanup.
+/qa-results/
+/download/
+/evidence/
+/audit-19axis/
+/saas-data/
+/dev.log
+/server.log
+next-env.d.ts
+tsconfig.tsbuildinfo

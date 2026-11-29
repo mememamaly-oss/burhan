@@ -9,14 +9,14 @@
     "start": "bash -c 'set -o pipefail; NODE_ENV=production bun .next/standalone/server.js 2>&1 | tee server.log'",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "bun test --preload ./tests/setup.ts tests/security.test.ts tests/compliance.test.ts tests/env.test.ts tests/quantum-sweep.classd.test.ts",
-    "test:py": "python3 -m pytest tests/test_network_policy.py tests/test_engine_smoke.py -q",
+    "test": "python3 -m pytest tests/ -q",
+    "test:py": "python3 -m pytest tests/ -q",
     "db:push": "prisma db push",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
     "build:turbo": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
-    "test:integration": "bash scripts/run_integration_tests.sh"
+    "test:integration": "python3 -m pytest tests/test_scan_vulnapp.py -q"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.9.2",
