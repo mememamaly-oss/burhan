@@ -53,7 +53,10 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
     onto THIS branch's authorized_targets API (authorize(base_url,
     registry_path, fetch)). An unauthorized target never gets a run_id and
     ZERO requests are sent; the API layer surfaces the refusal as an error
-    payload (503-shaped) instead of the CLI's exit code 2.
+    payload with the HONEST HTTP status (review 2026-11-30): 403 for a target
+    the registry refuses, 503 only when the registry itself is unavailable
+    or corrupt (fail-closed), 400 for an invalid argument — never a blanket
+    503 — instead of the CLI's exit code 2.
 
     Boolean contract (the r19-2.14 finding, re-applied): allow_private
     accepts REAL booleans ONLY — bool("false") is True in Python, so a
@@ -62,7 +65,8 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
     if allow_private is not True and allow_private is not False:
         return {"error": "invalid argument: 'allow_private' must be a real "
                          f"boolean (True or False), got "
-                         f"{type(allow_private).__name__}: {allow_private!r}"}
+                         f"{type(allow_private).__name__}: {allow_private!r}",
+                "http_status": 400}
     import os as _os
     from urllib.parse import urlparse
     from .authorized_targets import (
@@ -78,17 +82,19 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
     # flag (audit 2026-11-30, fix item #5).
     if allow_private and not _is_loopback_or_private(host):
         return {"error": "invalid argument: allow_private=true is only valid "
-                         "for loopback/private (self-hosted) targets"}
+                         "for loopback/private (self-hosted) targets",
+                "http_status": 400}
     try:
         ok, reason, entry_id = authorize(target, registry_path=registry)
     except SystemExit as e:   # registry missing/corrupt: fail closed, loudly
         return {"error": "scan refused: authorization registry unavailable",
-                "detail": str(e)}
+                "detail": str(e), "http_status": 503}
     if not ok:
         banner = _banner(registry, "target refused", reason)
         print(banner, flush=True)          # server log — the operator sees it
         return {"error": "scan refused by the authorization gate",
-                "detail": reason, "registry_entry": entry_id}
+                "detail": reason, "registry_entry": entry_id,
+                "http_status": 403}
     print("[authorized-targets] %s -> registry entry '%s': %s"
           % (target, entry_id, reason), flush=True)
     from .core import is_private_ip
@@ -355,14 +361,18 @@ class ApiHandler(BaseHTTPRequestHandler):
                               allow_private=raw_ap,
                               timeout=float(body.get("timeout", 12.0)),
                               seed=body.get("seed"))
-            return self._json(res, 202 if "run_id" in res else 503)
+            # 202 = run launched; 400 = client-side argument/scope error;
+            # 403 = the registry refuses THIS target; 503 = the registry
+            # itself is unavailable or corrupt (fail-closed).
+            return self._json(res, 202 if "run_id" in res
+                              else res.get("http_status", 503))
         return self._json({"error": "not found"}, 404)
 
 
 def run_server(host="127.0.0.1", port=8022, db_path="results/burhan.db",
                token: str = "") -> dict:
     """Start the REST API + UI. Loopback binds need no token; any other bind REQUIRES
-    one (refuses to start otherwise) — a scanner control plane must not be the vuln."""
+    one (refuses to start otherwise) — a scanner control plane must not become the vuln."""
     if host not in ("127.0.0.1", "localhost", "::1") and not token:
         raise SystemExit("REFUSING to bind non-loopback without --token: "
                          "the scan API would allow arbitrary scan launches. "
