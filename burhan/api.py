@@ -15,8 +15,16 @@ Endpoints:
 Security posture (a scanner's control plane must not become the vulnerability):
   - Binds 127.0.0.1 by default.
   - Binding a non-loopback host REQUIRES --token; requests must carry X-Auth-Token.
-  - The scan target is still enforced by the Scope engine (private-space blocked
-    unless explicitly allowed per scan request).
+  - P0 gate (owner order 2026-11-30): the scan TARGET is checked against the
+    authorized-targets registry INSIDE launch_scan, BEFORE the scanner is
+    built — an unauthorized target gets no run_id and ZERO requests. The
+    registry path honors BURHAN_AUTHORIZED_TARGETS (the Dockerfile contract)
+    and falls back to the repo-root authorized-targets.json.
+  - allow_private is a strict boolean, honored ONLY for loopback/private
+    (self-hosted) targets — a public target can never buy private-space
+    egress with a client flag.
+  - The Scope engine still blocks private-space per scan request on top of
+    the registry gate.
 """
 from __future__ import annotations
 import json, threading, time
@@ -38,9 +46,52 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
                 timeout: float = 12.0, seed: str | None = None, strategy_path: str | None = None) -> dict:
     """Create the scanner, register its run_id, and execute in a daemon thread.
     Phase 52: channel-aware OAST arming — local listener for lab targets, PUBLIC
-    webhook channel for remote targets (auto policy, honest None on outage)."""
-    from .core import is_private_ip
+    webhook channel for remote targets (auto policy, honest None on outage).
+
+    P0 gate (owner order 2026-11-30): the authorized-targets gate runs HERE,
+    before the scanner is even built — ported from the r19-2 wiring (PR #119)
+    onto THIS branch's authorized_targets API (authorize(base_url,
+    registry_path, fetch)). An unauthorized target never gets a run_id and
+    ZERO requests are sent; the API layer surfaces the refusal as an error
+    payload (503-shaped) instead of the CLI's exit code 2.
+
+    Boolean contract (the r19-2.14 finding, re-applied): allow_private
+    accepts REAL booleans ONLY — bool("false") is True in Python, so a
+    permissive coercion could arm private-space egress from a client
+    string."""
+    if allow_private is not True and allow_private is not False:
+        return {"error": "invalid argument: 'allow_private' must be a real "
+                         f"boolean (True or False), got "
+                         f"{type(allow_private).__name__}: {allow_private!r}"}
+    import os as _os
     from urllib.parse import urlparse
+    from .authorized_targets import (
+        DEFAULT_REGISTRY,
+        _banner,
+        _is_loopback_or_private,
+        authorize,
+    )
+    registry = _os.environ.get("BURHAN_AUTHORIZED_TARGETS") or DEFAULT_REGISTRY
+    host = urlparse(target).hostname or ""
+    # allow_private is only meaningful for the operator's OWN loopback/private
+    # fixtures; a public target never gets private-space egress from a client
+    # flag (audit 2026-11-30, fix item #5).
+    if allow_private and not _is_loopback_or_private(host):
+        return {"error": "invalid argument: allow_private=true is only valid "
+                         "for loopback/private (self-hosted) targets"}
+    try:
+        ok, reason, entry_id = authorize(target, registry_path=registry)
+    except SystemExit as e:   # registry missing/corrupt: fail closed, loudly
+        return {"error": "scan refused: authorization registry unavailable",
+                "detail": str(e)}
+    if not ok:
+        banner = _banner(registry, "target refused", reason)
+        print(banner, flush=True)          # server log — the operator sees it
+        return {"error": "scan refused by the authorization gate",
+                "detail": reason, "registry_entry": entry_id}
+    print("[authorized-targets] %s -> registry entry '%s': %s"
+          % (target, entry_id, reason), flush=True)
+    from .core import is_private_ip
     from .oast import make_oast
     oast = make_oast(urlparse(target).hostname or "", mode="auto")
     cfg = ScanConfig(allow_private=allow_private, max_pages=max_pages,
@@ -288,9 +339,20 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._json({"error": "target is required"}, 400)
             if not target.startswith(("http://", "https://")):
                 return self._json({"error": "target must be an absolute http(s) URL"}, 400)
+            # strict boolean (the r19-2.14 pattern): bool("false") is True in
+            # Python — a non-boolean allow_private would arm private-space
+            # egress. Refused with 400 BEFORE any scan is built (zero requests).
+            raw_ap = body.get("allow_private", False)
+            if raw_ap is None:
+                raw_ap = False
+            if not isinstance(raw_ap, bool):
+                return self._json({
+                    "error": "'allow_private' must be a JSON boolean "
+                             "(true or false), got %s: %r"
+                             % (type(raw_ap).__name__, raw_ap)}, 400)
             res = launch_scan(self.store, target,
                               max_pages=int(body.get("max_pages", 25)),
-                              allow_private=bool(body.get("allow_private", False)),
+                              allow_private=raw_ap,
                               timeout=float(body.get("timeout", 12.0)),
                               seed=body.get("seed"))
             return self._json(res, 202 if "run_id" in res else 503)
