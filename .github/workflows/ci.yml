@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev/rebuild-tests
+      - 'canary/**'
+  pull_request:
+    branches:
+      - main
+      - dev/rebuild-tests
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Engine (Python tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        run: pip install -r requirements-dev.txt
+      - name: Doctor
+        run: python3 -m burhan.cli doctor
+      - name: Pytest
+        run: |
+          if [ ! -d tests ] || [ -z "$(ls -A tests/*.py 2>/dev/null)" ]; then
+            echo "::error::No tests found"
+            exit 1
+          fi
+          python3 -m pytest tests/ -q --maxfail=1
+
+  fixture:
+    name: Fixture (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install + Playwright
+        run: |
+          pip install -r requirements-dev.txt playwright
+          python3 -m playwright install --with-deps chromium
+      - name: Scan fixture
+        run: |
+          if [ -f tests/test_scan_vulnapp.py ]; then
+            python3 -m pytest tests/test_scan_vulnapp.py -q --maxfail=1
+          else
+            echo "::warning::test_scan_vulnapp.py missing"
+          fi
+
+  web:
+    name: SaaS (bun)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.1.x'
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Prisma
+        run: bunx prisma generate
+      - name: Lint
+        run: bun run lint
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Build
+        run: bun run build
+        env:
+          NEXTAUTH_SECRET: ci-only-secret-not-for-production
+          DATABASE_URL: postgresql://x:y@127.0.0.1:1/x
