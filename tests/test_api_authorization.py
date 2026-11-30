@@ -40,7 +40,8 @@ def _write_registry(tmp_path, targets) -> str:
 SELF_HOSTED = {
     "id": "self-hosted-fixtures",
     "kind": "self-hosted",
-    "match": {"loopback_or_private": True, "loopback": True},
+    "match": {"loopback_or_private": True, "loopback": True,
+              "ports": [8777, 8778]},
     "proof": {"type": "ownership",
               "statement": "the operator's own loopback fixtures"},
 }
@@ -144,3 +145,53 @@ def test_refusal_payload_shape(tmp_path, monkeypatch, recorded):
     assert set(res) >= {"error", "http_status"}
     assert res["http_status"] == 403
     assert res.get("registry_entry") is None   # no entry ever matched
+
+
+# --------------------- 6. port-scoped loopback allowlist (2026-11-30 P0 fix)
+def test_loopback_postgres_port_refused_403(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://127.0.0.1:5432/", allow_private=True)
+    assert res.get("http_status") == 403
+    assert recorded == {"scanner": 0, "oast": 0}
+
+
+def test_loopback_redis_port_refused_403(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://127.0.0.1:6379/", allow_private=True)
+    assert res.get("http_status") == 403
+    assert recorded == {"scanner": 0, "oast": 0}
+
+
+def test_private_non_loopback_refused_403(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://192.168.1.1:8777/", allow_private=True)
+    assert res.get("http_status") == 403
+    assert recorded == {"scanner": 0, "oast": 0}
+
+
+def test_metadata_endpoint_refused_403(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://169.254.169.254/latest/meta-data/",
+                          allow_private=True)
+    assert res.get("http_status") == 403
+    assert recorded == {"scanner": 0, "oast": 0}
+
+
+def test_loopback_no_explicit_port_refused_403(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://127.0.0.1/", allow_private=True)
+    assert res.get("http_status") == 403
+    assert recorded == {"scanner": 0, "oast": 0}
+
+
+def test_second_allowlisted_port_8778_proceeds(tmp_path, monkeypatch, recorded):
+    monkeypatch.setenv("BURHAN_AUTHORIZED_TARGETS",
+                       _write_registry(tmp_path, [SELF_HOSTED]))
+    res = api.launch_scan(None, "http://127.0.0.1:8778/", allow_private=True)
+    assert res.get("run_id") == "run-fake"
+    assert recorded == {"scanner": 1, "oast": 1}
