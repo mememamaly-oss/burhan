@@ -14,13 +14,17 @@ updates:
     # so major-version jumps need a manual look; everything else can ride.
     open-pull-requests-limit: 5
 
-  # Platform — package.json at the root (bun lockfile is honored)
-  - package-ecosystem: "npm"
+  # Platform — package.json at the root, locked by bun.lock (text format).
+  # P0 fix (audit 2026-11-30, item 10): "npm" reads package-lock.json /
+  # npm-shrinkwrap.json — neither exists in this repo; the lockfile is
+  # bun.lock, which the "bun" ecosystem reads natively (text bun.lock,
+  # not the legacy bun.lockb).
+  - package-ecosystem: "bun"
     directory: "/"
     schedule:
       interval: "weekly"
     commit-message:
-      prefix: "deps(npm)"
+      prefix: "deps(bun)"
     labels:
       - dependencies
     open-pull-requests-limit: 5
