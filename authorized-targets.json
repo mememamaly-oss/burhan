@@ -1,24 +1,23 @@
 {
   "version": 1,
-  "updated": "2026-11-03",
+  "updated": "2026-11-30",
   "policy": "The ONLY source of truth for live scan authorization. Every live-scan entry point (scripts/live_validate_modern2.py, scripts/ci_real_target_scan.py, and any future runner) MUST read this registry and REFUSE LOUDLY (exit code 2, refusal banner, zero scan requests) for any target not present with valid, current proof. New entries require one of exactly three proof types, verified AT SCAN TIME (not once): (a) dns_txt — a DNS TXT record the owner controls, looked up live; (b) signed_letter — an authorization file stored in this repo whose sha256 is recorded here and re-hashed at scan time; (c) scope_page — the target's own published permission page, fetched live before each scan and matched against the pinned verbatim quote. Entries are added by the owner only, with real proof.",
   "targets": [
     {
       "id": "self-hosted-fixtures",
       "kind": "self-hosted",
-      "match": { "loopback_or_private": true },
+      "match": { "loopback_or_private": true, "loopback": true, "ports": [8777, 8778] },
       "covers": [
-        "crAPI v1.1.5 (official deploy compose, 127.0.0.1:8888)",
-        "DVGA (official image)",
-        "OWASP Juice Shop v20.3.0 (official container)",
-        "WebGoat",
-        "DVWA"
+        "fixtures/vulnapp.py — PORT=8777 (tests/test_scan_vulnapp.py, burhan benchmark, the SaaS demo target)",
+        "fixtures/vulnapp.py — PORT=8778 DELAY_MS=60 (burhan repair-demo's slow fixture, cli.py repair_demo)"
       ],
+      "scope_note": "P0 closure 2026-11-30: the self-hosted scope is deliberately minimal — LOOPBACK hosts only (127.0.0.0/8, ::1, localhost; NOT the whole RFC1918 space) and ONLY the two ports this repository's own tooling actually binds: 8777 (the vulnapp fixture used by the test suite, benchmark, API and the SaaS demo target) and 8778 (repair-demo's slow fixture). A loopback target on any other port is REFUSED like any unauthorized target. Adding a port requires a documented need in 'covers'; do not widen this to all private ports.",
       "proof": {
         "type": "ownership",
-        "statement": "These fixtures are built from the projects' official images by this repo's own CI workflows, run on the runner's own loopback interface, and torn down inside the same job. The scanned network is the operator's own host — authorization is ownership."
+        "statement": "These fixtures are built from this repo's own fixtures/vulnapp.py, launched by this repo's own test/CLI/SaaS tooling on the runner's own loopback interface, and torn down by the same command. The scanned network is the operator's own host — authorization is ownership."
       },
-      "added": "2026-11-03"
+      "added": "2026-11-03",
+      "narrowed": "2026-11-30"
     },
     {
       "id": "ginandjuice.shop",
