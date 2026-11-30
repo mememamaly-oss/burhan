@@ -12,7 +12,9 @@ version = "5.3.0"
 description = "Deterministic DAST web scanner with signed, independently verifiable findings (Ed25519 + Merkle proofs) and OWASP Top 10 / CWE / PCI DSS mappings"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
+# P1 fix (2026-11-30 audit item 9): unified with LICENSE and package.json —
+# the repo is PolyForm Shield 1.0.0; "MIT" here was a three-way contradiction.
+license = "PolyForm-Shield-1.0.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Burhan project" }]
 keywords = ["security", "dast", "scanner", "web", "vulnerability"]
