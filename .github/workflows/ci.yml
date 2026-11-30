@@ -29,13 +29,13 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Doctor
         run: python3 -m burhan.cli doctor
-      - name: Pytest
+      - name: Pytest (unit only — no browser)
         run: |
           if [ ! -d tests ] || [ -z "$(ls -A tests/*.py 2>/dev/null)" ]; then
             echo "::error::No tests found"
             exit 1
           fi
-          python3 -m pytest tests/ -q --maxfail=1
+          python3 -m pytest tests/ -q --maxfail=1 --ignore=tests/test_scan_vulnapp.py
 
   fixture:
     name: Fixture (Playwright)
@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.1.x'
+          bun-version: '1.2.x'
       - name: Install
         run: bun install --frozen-lockfile
       - name: Prisma
