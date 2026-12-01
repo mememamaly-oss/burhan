@@ -108,6 +108,21 @@ def run_benchmark(base_url="http://127.0.0.1:8777", out="results/benchmark.json"
     ORD-002-WIRE: race=False keeps the anchored regression record; --race
     additionally exercises the race battery (the no-regression proof run)."""
     base_url, spawned = _benchmark_fixture(base_url)   # ENG-20 owned fixture
+    # P0 unified authorization gate (owner order 2026-12-01): a benchmark of
+    # an EXPLICIT non-loopback URL is a live scan of an external host — the
+    # authorized-targets registry decides, exactly like the CLI scan /
+    # api.launch_scan / the SaaS engine path. The self-spawned ephemeral
+    # fixture (the default target) and the operator's own loopback are
+    # exempt: authorization is ownership (the registry's own doctrine).
+    from urllib.parse import urlparse as _ubu
+    from .authorized_targets import (DEFAULT_REGISTRY as _AT_DEFAULT,
+                                     _is_loopback, require_authorized)
+    _bm_host = (_ubu(base_url).hostname or "").lower()
+    if spawned is None and not _is_loopback(_bm_host):
+        require_authorized(
+            base_url,
+            registry_path=os.environ.get("BURHAN_AUTHORIZED_TARGETS")
+            or _AT_DEFAULT)
     try:
         return _run_benchmark_inner(base_url, out, strategy_path, timeout, label,
                                     spawned, race=race, race_parallel=race_parallel,
@@ -740,7 +755,14 @@ def main():
         _og_store = os.environ.get("BURHAN_OWNER_GATE", a.owner_gate)
         _og = og.OwnerGate(_og_store)
         _og_pw = a.owner_password or os.environ.get("BURHAN_OWNER_PASSWORD", "")
-        if not _og_pw and _og.exists():
+        # R19-3.5 (owner order 2026-12-01, non-interactive paths): the
+        # interactive prompt is for a REAL terminal only. The SaaS/engine
+        # spawn and every automation path runs with stdin ignored — a
+        # getpass() there would hang or crash with a raw traceback. In a
+        # non-TTY context the gate simply falls through to unlock_scan()
+        # with no credential, which refuses cleanly (exit 2, zero requests).
+        if (not _og_pw and _og.exists()
+                and sys.stdin is not None and sys.stdin.isatty()):
             import getpass
             _og_pw = getpass.getpass("owner password (scan gate): ")
         try:
@@ -753,6 +775,20 @@ def main():
                                       "BURHAN_OWNER_PASSWORD env var"}),
                   file=sys.stderr)
             sys.exit(2)
+        # P0 unified authorization gate (owner order 2026-12-01): the CLI
+        # scan is a live-scan entry point exactly like api.launch_scan and
+        # the SaaS engine spawn (engine.ts spawns THIS command) — the
+        # authorized-targets registry is the ONLY source of truth for what
+        # may be scanned live (the Dockerfile ships it read-only at
+        # BURHAN_AUTHORIZED_TARGETS for exactly this contract). The gate
+        # prints the refusal banner and exits 2 BEFORE the scanner is
+        # built: an unauthorized target gets ZERO scan requests.
+        from burhan.authorized_targets import (DEFAULT_REGISTRY as _AT_REG,
+                                               require_authorized)
+        require_authorized(
+            a.target,
+            registry_path=os.environ.get("BURHAN_AUTHORIZED_TARGETS")
+            or _AT_REG)
         # ORD-001-REMAND (RT-03/RT-04): an operator-passed --seed must carry
         # >= 32 bytes of material (64 hex chars recommended for runs;
         # >= 64 utf-8 chars otherwise). Weak seeds (dates, timestamps,
@@ -884,6 +920,21 @@ def main():
                   file=sys.stderr)
             sys.exit(130)
         except Exception as e:
+            # P0 fail-closed (PR #147 key separation), diagnosable and
+            # secret-free: a missing report-signing key aborts the scan
+            # with a clean JSON refusal — the report() layer already raised
+            # MissingSigningKeyError and NO report that could be mistaken
+            # for a signed one was produced. A raw traceback here would
+            # leak nothing but teaches nothing either.
+            from burhan.audit import MissingSigningKeyError
+            if isinstance(e, MissingSigningKeyError):
+                print(json.dumps({"scan_aborted": "report signing key missing",
+                                  "reason": str(e),
+                                  "hint": "provision BURHAN_REPORT_SIGNING_KEY_HEX "
+                                          "(docs/REPORT_SIGNING.md) — no report is "
+                                          "emitted unsigned"}),
+                      file=sys.stderr)
+                sys.exit(2)
             # Phase 57: a refused vault (wrong key / tampered file / unauthorized
             # key) is a CONFIGURATION error that must fail fast and clean —
             # never a mid-scan traceback, never a partial vault write.
@@ -1043,7 +1094,7 @@ def main():
             # copy of the full evidence). Only VERIFIED findings export.
             from burhan.siem import (build_cef, build_rfc5424, build_ocsf,
                                      SyslogSender)
-            from burhan.audit import audit_block
+            from burhan.audit import MissingSigningKeyError, audit_block
             # --run-id selects directly; without it the NEWEST run is used
             # (list_runs is a summary — the full row comes from get_run)
             if a.run_id:
@@ -1056,11 +1107,16 @@ def main():
                                  "not found in the store")
             # the store row predates the audit enrich (save_run persists
             # findings/stats only) — recompute the SAME audit block from the
-            # stored run (audit.py: the root depends only on the findings,
-            # the keypair only on the seed — both carried by the row), so
+            # stored run (audit.py: the root depends only on the findings;
+            # the SIGNING KEY now comes from the secret environment — PR
+            # #147 key separation: the seed is reproduction data only), so
             # the export carries the signed-evidence pointer without any
             # parallel unsigned event path.
-            audit = audit_block(run, seed=run.get("seed") or None)
+            try:
+                audit = audit_block(run, seed=run.get("seed") or None)
+            except MissingSigningKeyError as e:
+                raise SystemExit(
+                    f"siem export: {e}") from None
             audit.setdefault("run_id", run.get("run_id", ""))
             findings = [f for f in run.get("findings", [])
                         if f.get("status") == "verified"]
