@@ -32,7 +32,6 @@ from .boundary import BoundaryEngine
 from .planner import SafeAttackPlanner
 
 
-
 def select_primary_identity(authz_sessions: dict, auth_profile=None) -> dict | None:
     """V411: the primary identity for the GraphQL/WS engine wiring, derived
     DIRECTLY from the authz engine's logged-in sessions (token-mode or form).
@@ -297,7 +296,7 @@ class BurhanScanner:
         import hashlib as _hashlib
         from . import race as race_pkg                 # lazy (constraint 4)
         from . import proof
-        from .audit import derive_keypair
+        from .audit import MissingSigningKeyError, report_signing_keypair
         from .planner import classify_operation
 
         # (نقطة 3) بوابة المخطط — سطح المحرك الحقيقي نفسه؛ التدميري
@@ -325,9 +324,13 @@ class BurhanScanner:
 
         # (نقطة 4) التوقيع — آلية المحور-14 حرفياً: جذر ميركل فوق سلسلة
         # الأدلة (وصفة §8.2 من proof) + هضم مركب بفواصل 0x00 + ed25519
-        # من primitives المحور-8؛ الزوج يُشتق من بذرة التشغيلة عبر
-        # audit.derive_keypair (HKDF-SHA256 على كامل المادة، أرضية RT-03).
-        priv, pub = derive_keypair(self.seed)
+        # من primitives المحور-8؛ الزوج من مفتاح توقيع التقارير السري
+        # (audit.report_signing_keypair — BURHAN_REPORT_SIGNING_KEY_HEX)
+        # لا من بذرة التشغيلة المنشورة: مشتق من بذرة علنية تزويرٌ لا
+        # شهادة (إصلاح فصل المفتاح، PR #147). غياب المفتاح = استثناء
+        # صريح (fail-closed) يُفصح في قسم البطارية — لا سقوط صامت إلى
+        # مفتاح قابل للاشتقاق من التقرير.
+        priv, pub = report_signing_keypair()
 
         def signer(payload: bytes) -> dict:
             doc = json.loads(payload.decode("utf-8"))
@@ -402,7 +405,7 @@ class BurhanScanner:
             # القيد في القسم يبقى res.to_dict() نقية — الوحدة الموقعة
             # القابلة للتحقق الخارجي بتوقيع المحور-14 (أي مفتاح إضافي بعد
             # التوقيع يبطل التحقق — عيب اكتشفه الجناح حيّاً). قرارات الربط
-            # تُسجّل في مفتاح قسم منفصل خارج الحمولة الموقعة.
+            # تُسجَّل في مفتاح قسم منفصل خارج الحمولة الموقعة.
             entry = res.to_dict()
             gate_note = {"endpoint": res.endpoint, "created": False,
                          "reason": ""}
@@ -1808,10 +1811,10 @@ class BurhanScanner:
         hyps = reasoning.generate_hypotheses(self.twin,
                                              logic_active=self.cfg.logic_active)
         hyps = reasoning.resolve_hypotheses(hyps,
-                                             [f.to_dict() for f in final
-                                              if f.status == FindingStatus.VERIFIED],
-                                             workflow_attack_log=wf_stats.get("attack_log"),
-                                             authz_stats=self.stats.get("authz"))
+                                            [f.to_dict() for f in final
+                                             if f.status == FindingStatus.VERIFIED],
+                                            workflow_attack_log=wf_stats.get("attack_log"),
+                                            authz_stats=self.stats.get("authz"))
         self.stats["reasoning"] = reasoning.hypothesis_summary(hyps)
         self.stats["reasoning"]["hypotheses"] = hyps[:80]
         # attach the resolved hypotheses to the twin graph (audit trail)
@@ -1819,7 +1822,7 @@ class BurhanScanner:
         for h in hyps:
             self.twin.add_node("hypothesis", h["id"], label=h["pattern"],
                                pattern=h["pattern"], status=h["status"],
-                               premise=h.get("premise", "")[:160], test=h.get("test", ""))
+                               premise=h.get("premise", "")[:160], test=h["test"])
             surf = self.twin.find("surface", h.get("surface", ""))
             if surf is not None:
                 self.twin.add_edge(surf, self.twin.find("hypothesis", h["id"]),
@@ -2211,8 +2214,15 @@ class BurhanScanner:
         # ADDITIVE ONLY: one "audit" section — no finding changed, no request
         # added, no stats touched (pinned by the axis-14 wing).
         try:
-            from .audit import enrich_report
+            from .audit import MissingSigningKeyError, enrich_report
             rep = enrich_report(rep, seed=self.seed, run_id=self.run_id)
+        except MissingSigningKeyError:
+            # P0 fail-closed (PR #147 key separation): no signing key -> NO
+            # report — a report that could be mistaken for a signed one is
+            # never produced. Deliberately NOT swallowed by the generic
+            # handler below: a missing secret is an operator error to fix,
+            # not a scanner defect to record-and-continue.
+            raise
         except Exception as e:
             fid = self.failures.record("audit", f"{type(e).__name__}: {e}", {})
             self.bus.emit("ScannerFailed", scanner="audit", failure=fid,
