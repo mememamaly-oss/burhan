@@ -1,0 +1,114 @@
+diff --git a/burhan/bilingual.py b/burhan/bilingual.py
+index 575d4f0..96e1320 100644
+--- a/burhan/bilingual.py
++++ b/burhan/bilingual.py
+@@ -23,7 +23,7 @@ from __future__ import annotations
+ 
+ import time
+ 
+-from .audit import audit_block
++from .audit import MissingSigningKeyError, audit_block
+ from .compliance import compliance_for
+ 
+ # ---- P1.1a: plain-language description, Arabic + English ------------------
+@@ -721,10 +721,20 @@ def build_bilingual(report: dict) -> dict:
+                              "10) — لا ترتيب مفبرك. / Source findings carry no "
+                              "prioritization block (pre-round-10 run) — no "
+                              "fabricated ranking."),
+-        "audit": audit_block(report, seed=report.get("seed")),
++        "audit": _audit_or_fail(report),
+     }
+ 
+ 
++def _audit_or_fail(report: dict) -> dict:
++    """P0 fail-closed (PR #147 key separation): the bilingual export carries
++    a REAL signed audit block or fails loudly — an unsigned bilingual
++    report that could be mistaken for a signed one is never produced."""
++    try:
++        return audit_block(report, seed=report.get("seed"))
++    except MissingSigningKeyError as e:
++        raise SystemExit(f"bilingual export: {e}") from None
++
++
+ # ---- P1.2: the docx/PDF export pipeline -------------------------------------
+ 
+ def _rtl(paragraph):
+diff --git a/burhan/cli.py b/burhan/cli.py
+index 3ec3cfb..15cb011 100644
+--- a/burhan/cli.py
++++ b/burhan/cli.py
+@@ -1043,7 +1043,7 @@ def main():
+             # copy of the full evidence). Only VERIFIED findings export.
+             from burhan.siem import (build_cef, build_rfc5424, build_ocsf,
+                                      SyslogSender)
+-            from burhan.audit import audit_block
++            from burhan.audit import MissingSigningKeyError, audit_block
+             # --run-id selects directly; without it the NEWEST run is used
+             # (list_runs is a summary — the full row comes from get_run)
+             if a.run_id:
+@@ -1056,11 +1056,16 @@ def main():
+                                  "not found in the store")
+             # the store row predates the audit enrich (save_run persists
+             # findings/stats only) — recompute the SAME audit block from the
+-            # stored run (audit.py: the root depends only on the findings,
+-            # the keypair only on the seed — both carried by the row), so
++            # stored run (audit.py: the root depends only on the findings;
++            # the SIGNING KEY now comes from the secret environment — PR
++            # #147 key separation: the seed is reproduction data only), so
+             # the export carries the signed-evidence pointer without any
+             # parallel unsigned event path.
+-            audit = audit_block(run, seed=run.get("seed") or None)
++            try:
++                audit = audit_block(run, seed=run.get("seed") or None)
++            except MissingSigningKeyError as e:
++                raise SystemExit(
++                    f"siem export: {e}") from None
+             audit.setdefault("run_id", run.get("run_id", ""))
+             findings = [f for f in run.get("findings", [])
+                         if f.get("status") == "verified"]
+diff --git a/burhan/orchestrator.py b/burhan/orchestrator.py
+index 82d7caf..e917826 100644
+--- a/burhan/orchestrator.py
++++ b/burhan/orchestrator.py
+@@ -297,7 +297,7 @@ class BurhanScanner:
+         import hashlib as _hashlib
+         from . import race as race_pkg                 # lazy (constraint 4)
+         from . import proof
+-        from .audit import derive_keypair
++        from .audit import report_signing_keypair
+         from .planner import classify_operation
+ 
+         # (نقطة 3) بوابة المخطط — سطح المحرك الحقيقي نفسه؛ التدميري
+@@ -325,9 +325,12 @@ class BurhanScanner:
+ 
+         # (نقطة 4) التوقيع — آلية المحور-14 حرفياً: جذر ميركل فوق سلسلة
+         # الأدلة (وصفة §8.2 من proof) + هضم مركب بفواصل 0x00 + ed25519
+-        # من primitives المحور-8؛ الزوج يُشتق من بذرة التشغيلة عبر
+-        # audit.derive_keypair (HKDF-SHA256 على كامل المادة، أرضية RT-03).
+-        priv, pub = derive_keypair(self.seed)
++        # من primitives المحور-8؛ الزوج الآن من مفتاح توقيع التقارير السري
++        # في البيئة (audit.report_signing_keypair — PR #147 فصل المفتاح):
++        # لا من بذرة التشغيلة المنشورة — مشتق من بذرة علنية تزويرٌ لا
++        # شهادة. غياب المفتاح = استثناء صريح (fail-closed) يُفصَح في قسم
++        # البطارية — لا سقوط صامت إلى مفتاح قابل للاشتقاق من التقرير.
++        priv, pub = report_signing_keypair()
+ 
+         def signer(payload: bytes) -> dict:
+             doc = json.loads(payload.decode("utf-8"))
+@@ -2211,8 +2214,15 @@ class BurhanScanner:
+         # ADDITIVE ONLY: one "audit" section — no finding changed, no request
+         # added, no stats touched (pinned by the axis-14 wing).
+         try:
+-            from .audit import enrich_report
++            from .audit import MissingSigningKeyError, enrich_report
+             rep = enrich_report(rep, seed=self.seed, run_id=self.run_id)
++        except MissingSigningKeyError:
++            # P0 fail-closed (PR #147 key separation): no signing key → NO
++            # report — a report that could be mistaken for a signed one is
++            # never produced. Deliberately NOT swallowed by the generic
++            # handler below: a missing secret is an operator error to fix,
++            # not a scanner defect to record-and-continue.
++            raise
+         except Exception as e:
+             fid = self.failures.record("audit", f"{type(e).__name__}: {e}", {})
+             self.bus.emit("ScannerFailed", scanner="audit", failure=fid,
