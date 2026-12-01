@@ -50,8 +50,10 @@ Design rules (all pinned by the axis-14 wing):
      dates/timestamps/serial ids; seeds under 32 bytes are REJECTED
      fail-closed (SeedPolicyError). The seed is REPRODUCIBILITY material
      only: since PR #147 it never feeds the signing keypair. A missing
-     BURHAN_REPORT_SIGNING_KEY_HEX yields an UNSIGNED audit block with a
-     loud signature_status (fail-closed on the verification side).
+     BURHAN_REPORT_SIGNING_KEY_HEX raises MissingSigningKeyError — no
+     report is produced at all (fail-closed at the source: the scan and
+     every export path refuse loudly; the verifier independently rejects
+     any unsigned report too).
   7. THE RECIPE IS THE PRODUCT — the literal verification commands are
      embedded in every enriched report (audit.recipe) and in
      docs/AUDIT_VERIFICATION.md.
@@ -99,8 +101,10 @@ KEY_ID_HEX_CHARS = 16
 
 
 class MissingSigningKeyError(_VE):
-    """BURHAN_REPORT_SIGNING_KEY_HEX is absent or malformed — the report
-    will be emitted UNSIGNED with a loud signature_status."""
+    """BURHAN_REPORT_SIGNING_KEY_HEX is absent or malformed — no report
+    is produced at all (fail-closed: an unsigned block that could be
+    mistaken for a signed one is never emitted; the CLI/SIEM/bilingual/
+    orchestrator callers catch this and refuse loudly)."""
 
 
 def report_signing_keypair() -> tuple[bytes, bytes]:
@@ -113,7 +117,9 @@ def report_signing_keypair() -> tuple[bytes, bytes]:
     hex_secret = os.environ.get(REPORT_SIGNING_KEY_ENV, "").strip()
     if not hex_secret:
         raise MissingSigningKeyError(
-            f"{REPORT_SIGNING_KEY_ENV} is not set — no report-signing key.")
+            f"{REPORT_SIGNING_KEY_ENV} is not set — no report-signing key. "
+            f"Generate one with scripts/generate_report_signing_key.py and "
+            f"provision it as a secret (see docs/REPORT_SIGNING.md).")
     if len(hex_secret) != 64 or not all(
             c in "0123456789abcdefABCDEF" for c in hex_secret):
         raise MissingSigningKeyError(
@@ -237,40 +243,34 @@ def derive_keypair(seed):
 
 # ---- the audit block ----
 def audit_block(report: dict, seed=None) -> dict:
-    """The full audit block — additive only; seed is compatibility-only."""
+    """The full audit block — additive only; seed is compatibility-only.
+
+    Fail-closed at the source (audit correction #3): a missing/malformed
+    signing key RAISES MissingSigningKeyError — a report that could be
+    mistaken for a signed one is never produced. The CLI scan, SIEM
+    export, bilingual export and orchestrator report() callers catch
+    this and refuse loudly; the independent verifier additionally
+    rejects any unsigned report wherever one may come from."""
     raw = report.get("findings")
     findings = list(raw) if isinstance(raw, list) else []
     root = merkle_root_of_records(findings)
     msg = signed_message(report.get("run_id", ""), root, len(findings), report)
-    block = {
+    priv, pub = report_signing_keypair()
+    sig = ed25519_sign(priv, msg)
+    return {
         "merkle_root": root,
         "findings_count": len(findings),
         "algorithm": ALGORITHM,
         "leaf_spec": LEAF_SPEC,
         "signature_scheme": REPORT_SIGNATURE_SCHEME,
         "signed_message_spec": SIGNED_MESSAGE_SPEC,
-        "recipe": AUDIT_RECIPE,
-    }
-    try:
-        priv, pub = report_signing_keypair()
-    except MissingSigningKeyError as exc:
-        block.update({
-            "signature_status": "unsigned_missing_signing_key",
-            "signature_error": str(exc),
-            "key_id": None,
-            "public_key_b64": None,
-            "signature_b64": None,
-        })
-        return block
-    sig = ed25519_sign(priv, msg)
-    block.update({
         "signature_status": "signed",
         "key_source": REPORT_SIGNING_KEY_ENV,
         "key_id": key_id_of(pub),
         "public_key_b64": base64.b64encode(pub).decode("ascii"),
         "signature_b64": base64.b64encode(sig).decode("ascii"),
-    })
-    return block
+        "recipe": AUDIT_RECIPE,
+    }
 
 
 def enrich_report(report: dict, seed=None, run_id=None) -> dict:

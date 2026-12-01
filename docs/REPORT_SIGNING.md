@@ -20,14 +20,16 @@ seed.
   It is provisioned out-of-band (see below) and is never derived from
   any published value. It is used directly as the Ed25519 private seed —
   the same convention as the transparency-log key.
-- A missing or malformed secret makes the report **UNSIGNED**, loudly:
-  `audit.signature_status = "unsigned_missing_signing_key"`,
-  `signature_b64 = null`, `public_key_b64 = null` and the reason in
-  `audit.signature_error`. The scan still completes (findings, Merkle
-  root and reproducibility are intact); what fails closed is *trust*:
-  `verify-report` rejects unsigned reports outright. The `--race`
-  battery behaves the same way — its per-probe signature is skipped and
-  **disclosed** as unsigned inside the result itself.
+- A missing or malformed secret is **fail-closed at the source**:
+  `audit_block()` / `enrich_report()` raise `MissingSigningKeyError` —
+  **no report is produced at all**. The CLI scan, the SIEM export and
+  the bilingual export catch this and refuse loudly (a clean refusal,
+  never a half-signed artifact): a report that could be mistaken for a
+  signed one is never emitted. The `--race` battery signer draws from
+  the same secret — with no key the race result is disclosed unsigned
+  instead of silently falling back to a derivable key. On the
+  verification side, `verify-report` independently rejects any unsigned
+  report wherever one may come from.
 - Every audit block carries `key_id` (the first 16 hex chars of the
   public key) for logging/rotation UX. **Trust decisions always use the
   FULL public key**, never the short id.
