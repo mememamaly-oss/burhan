@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import time
 
-from .audit import audit_block
+from .audit import MissingSigningKeyError, audit_block
 from .compliance import compliance_for
 
 # ---- P1.1a: plain-language description, Arabic + English ------------------
@@ -721,8 +721,18 @@ def build_bilingual(report: dict) -> dict:
                              "10) — لا ترتيب مفبرك. / Source findings carry no "
                              "prioritization block (pre-round-10 run) — no "
                              "fabricated ranking."),
-        "audit": audit_block(report, seed=report.get("seed")),
+        "audit": _audit_or_fail(report),
     }
+
+
+def _audit_or_fail(report: dict) -> dict:
+    """P0 fail-closed (PR #147 key separation): the bilingual export carries
+    a REAL signed audit block or fails loudly — an unsigned bilingual
+    report that could be mistaken for a signed one is never produced."""
+    try:
+        return audit_block(report, seed=report.get("seed"))
+    except MissingSigningKeyError as e:
+        raise SystemExit(f"bilingual export: {e}") from None
 
 
 # ---- P1.2: the docx/PDF export pipeline -------------------------------------
