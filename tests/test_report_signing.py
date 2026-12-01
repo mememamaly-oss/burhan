@@ -5,8 +5,9 @@ independent audit of 2026-11-30/2026-12-01:
      forgery primitive, not a proof — verification must reject it;
   2. verification must fail closed: pinned pubkey or explicit rejection;
      a report-embedded key is never a trust source;
-  3. a missing signing key yields an UNSIGNED report, loudly — and the
-     verifier rejects unsigned reports;
+  3. a missing signing key produces NO report at all (fail-closed at the
+     source: audit_block/enrich_report raise) — and the verifier rejects
+     unsigned reports wherever they may come from;
   4. legacy (pre-fix) reports are forgeable -> rejected by default, with a
      forensic opt-in (--allow-legacy-seed-derived);
   5. the published pubkey must match the private secret (key_id = first
@@ -23,12 +24,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from burhan.audit import (REPORT_SIGNING_KEY_ENV, REPORT_SIGNATURE_SCHEME,
-                          audit_block, derive_keypair, key_id_of,
-                          merkle_root_of_records, signed_message)
+                          MissingSigningKeyError, audit_block, derive_keypair,
+                          enrich_report, key_id_of, merkle_root_of_records,
+                          signed_message)
 from burhan.proof import ed25519_public_key, ed25519_sign
 
 TEST_KEY = "1f" * 32          # MUST equal tests/conftest.py
@@ -149,18 +153,34 @@ def test_report_verify_with_published_pubkey(tmp_path):
 
 # ------------------------------------------- 3) missing key fails closed
 def test_missing_signing_key_fails_closed(tmp_path, monkeypatch):
+    """Fail-closed AT THE SOURCE (audit correction #3): a missing signing
+    key produces NO report at all — audit_block/enrich_report RAISE, the
+    CLI/SIEM/bilingual/orchestrator callers refuse loudly, and a report
+    that could be mistaken for a signed one is never emitted."""
     monkeypatch.delenv(REPORT_SIGNING_KEY_ENV, raising=False)
     report = _report([{"id": "F1", "type": "xss", "severity": "high",
                        "url": "http://t/", "evidence": "reflected"}])
-    audit = audit_block(report)
-    assert audit["signature_b64"] is None
-    assert audit["public_key_b64"] is None
-    assert audit["signature_status"] == "unsigned_missing_signing_key"
-    assert REPORT_SIGNING_KEY_ENV in audit["signature_error"]
-    report["audit"] = audit
 
+    # audit_block itself raises — no unsigned block is ever returned
+    with pytest.raises(MissingSigningKeyError) as excinfo:
+        audit_block(report)
+    assert REPORT_SIGNING_KEY_ENV in str(excinfo.value)
+
+    # enrich_report (the orchestrator report() path) propagates the same
+    # refusal — the scan aborts loudly instead of record-and-continue
+    with pytest.raises(MissingSigningKeyError):
+        enrich_report(report)
+
+    # the verifier stays fail-closed on its own side too: wherever an
+    # unsigned report may come from (a foreign tool, a hand-crafted file),
+    # it never passes as signed
+    unsigned = dict(report)
+    unsigned["audit"] = {
+        "merkle_root": merkle_root_of_records(report["findings"]),
+        "findings_count": len(report["findings"]),
+        "public_key_b64": None, "signature_b64": None}
     rp = tmp_path / "unsigned.json"
-    rp.write_text(json.dumps(report), encoding="utf-8")
+    rp.write_text(json.dumps(unsigned), encoding="utf-8")
     pinned = _pinned(tmp_path, ed25519_public_key(bytes(32)))
     r = _verify(rp, pinned)          # subprocess sees NO key either
     assert r.returncode == 1, r.stdout + r.stderr

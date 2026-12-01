@@ -85,8 +85,11 @@ For a report `R` with findings list `F`:
    trusted history) — the embedded `audit.public_key_b64` (32 raw bytes,
    base64) must equal one of the pinned keys. NEVER trust a key taken
    from the report itself: it proves nothing about who signed it.
-   Reports marked `unsigned_missing_signing_key` carry no signature and
-   prove no authenticity. Legacy reports whose keypair was HKDF-derived
+   Reports without a real signature (missing/empty signature fields, or
+   a `signature_status` starting with `unsigned`) prove no authenticity
+   and are rejected — the signer itself refuses to produce them
+   (`MissingSigningKeyError`), so any such report came from elsewhere.
+   Legacy reports whose keypair was HKDF-derived
    from the public run seed (salt `SENTINEL-axis14-ed25519-HKDF-SHA256-v1`,
    info `axis14-ed25519-keypair`, IKM = the report's seed, ≥64-char hex
    decodes as hex) are **forgeable** and rejected — opt in only for
