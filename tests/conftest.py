@@ -1,5 +1,5 @@
 """Shared pytest configuration — put the repo root on sys.path so the
-`burhan` package imports cleanly."""
+`burhan` package imports cleanly; pin a TEST-ONLY report-signing key."""
 import os
 import sys
 
@@ -31,3 +31,25 @@ if "BURHAN_OWNER_GATE" not in os.environ:
     except Exception:  # noqa: BLE001 — never break collection
         os.environ.pop("BURHAN_OWNER_GATE", None)
         os.environ.pop("BURHAN_OWNER_PASSWORD", None)
+
+# Report-signing key separation (hardening PR-1, ported from PR #146):
+# every scan/report path that signs (orchestrator report enrich, --race
+# battery signer, siem/bilingual exports) reads the secret
+# BURHAN_REPORT_SIGNING_KEY_HEX. Tests pin a FIXED TEST-ONLY key so the
+# signature path is exercised deterministically.
+#
+# This key is PUBLIC BY CONSTRUCTION (committed here) and is never a
+# production key: production keys are generated in a secure environment
+# (scripts/generate_report_signing_key.py) and provisioned as secrets —
+# see docs/REPORT_SIGNING.md.
+import pytest
+
+TEST_REPORT_SIGNING_KEY_HEX = "1f" * 32   # TEST-ONLY — 64 hex chars, 32 bytes
+
+
+@pytest.fixture(autouse=True)
+def _report_signing_key_env(monkeypatch):
+    """Pin the TEST-ONLY report-signing key for every test (and every CLI
+    subprocess they spawn — the environment is inherited)."""
+    monkeypatch.setenv("BURHAN_REPORT_SIGNING_KEY_HEX",
+                       TEST_REPORT_SIGNING_KEY_HEX)
