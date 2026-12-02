@@ -7,16 +7,16 @@ every report). This script:
 
   1. draws 32 random bytes with secrets.token_bytes(32) (CSPRNG);
   2. prints the matching Ed25519 PUBLIC key (safe to publish);
-  3. prints the PRIVATE hex ONCE — paste it into your secret store now
-     (GitHub Actions secret / vault / .env on the scanner host). This
-     stdout is the ONLY place it ever appears: never redirect it to a
-     file, never pipe it through CI logs, never commit it;
+  3. prints the PRIVATE hex ONCE — store it only in the production
+     scanner host's secret store / vault. It must NEVER be put in
+     GitHub Actions secrets, CI logs, chat, or the repository;
   4. optionally writes the public key to keys/report-pubkey.hex.
 
 Provisioning (see docs/REPORT_SIGNING.md):
-  scanner host  -> export BURHAN_REPORT_SIGNING_KEY_HEX=<private hex>
-  CI            -> repository secret BURHAN_REPORT_SIGNING_KEY_HEX
-                   (CI signs fixtures/repro reports; never echo it)
+  scanner host  -> provision BURHAN_REPORT_SIGNING_KEY_HEX=<private hex>
+                   in the scanner host's secret store / vault ONLY
+  CI            -> uses a separate, pinned TEST key; production key is
+                   NEVER configured in GitHub Actions
   verifiers     -> pin keys/report-pubkey.hex from a TRUSTED copy of the
                    repository or a release, never from an untrusted source
                    that could hand you the attacker's key.
@@ -54,8 +54,9 @@ def main() -> int:
     print("PRIVATE key (hex, SECRET):     ", secret.hex())
     print()
     print("NEXT STEPS — do them now, in this secure terminal:")
-    print("  1. Store the PRIVATE hex as the secret/env var")
-    print("     BURHAN_REPORT_SIGNING_KEY_HEX (scanner host / CI secret).")
+    print("  1. Store the PRIVATE hex only in the production scanner's")
+    print("     secret store / vault as BURHAN_REPORT_SIGNING_KEY_HEX.")
+    print("     NEVER put the production key in GitHub Actions / CI.")
     print("  2. Publish the PUBLIC hex: commit it as the first line of")
     print("     keys/report-pubkey.hex (or pass --out-pubkey now).")
     print("  3. This output is the ONLY place the private key ever appears:")
