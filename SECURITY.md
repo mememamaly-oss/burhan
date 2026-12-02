@@ -70,6 +70,11 @@ data, and who reports findings exclusively through the private channel.
   from any published value; missing/malformed key = loud refusal, no
   unsigned report is emitted) — see `docs/REPORT_SIGNING.md` for
   provisioning and rotation, and `docs/AUDIT_VERIFICATION.md` for the
-  verification procedure. Legacy reports whose signature key was derived
-  from the public run seed are rejected by the verifier by default
-  (forensic inspection only).
+  verification procedure. The signature covers the **full report
+  document** (v3): the findings list plus every non-volatile section —
+  `race_analysis` / `symbolic_analysis` included — via the embedded
+  `document_digest`. Legacy reports whose signature key was derived from
+  the public run seed, and v2 findings-only-scope blocks, are rejected by
+  the verifier by default (forensic inspection only). The production
+  signing key never reaches CI: CI signs test artifacts with a pinned
+  public-by-construction test key.

@@ -1,5 +1,5 @@
 {
- "when": "2026-12-02T18:06:07Z",
+ "when": "2026-12-02T21:37:07Z",
  "scanned": {
   "python_files": 255,
   "ts_files": 149
@@ -211,8 +211,8 @@
  },
  "entrypoint_wiring": {
   "entry_files": 13,
-  "routed_defs": 405,
-  "engine_public_functions": 1152,
+  "routed_defs": 406,
+  "engine_public_functions": 1153,
   "flagged": [
    {
     "file": "burhan/audit.py",
@@ -2112,7 +2112,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2438,
+   "line": 2440,
    "class": "SILENT_EXCEPT",
    "code": "except Exception as _ie:",
    "func": "doctor",
@@ -2122,7 +2122,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2448,
+   "line": 2450,
    "class": "SILENT_EXCEPT",
    "code": "except Exception as _pe:",
    "func": "doctor",
@@ -2182,7 +2182,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2265,
+   "line": 2267,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — teardown must never mask",
    "func": "run",
@@ -2192,7 +2192,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2271,
+   "line": 2273,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001",
    "func": "run",
@@ -4946,7 +4946,7 @@
   },
   {
    "file": "tests/test_report_signing.py",
-   "line": 53,
+   "line": 67,
    "class": "WINDOWS_RESERVED_NAME",
    "code": "p.write_text(\"\\n\".join([pubkey.hex(), *extra]) + \"\\n\",",
    "func": "_pinned",
@@ -5126,7 +5126,7 @@
   },
   {
    "file": "tools/independent_verify.py",
-   "line": 449,
+   "line": 472,
    "class": "SILENT_EXCEPT",
    "code": "except VerificationFailure:",
    "func": "verify_audit_block",

@@ -390,6 +390,31 @@ def _audit_header(report: dict) -> str:
     return canonical_json(header)
 
 
+def _document_digest(report: dict) -> str:
+    """The v3 full-document digest — implemented INDEPENDENTLY here (zero
+    shared code with the signer): sha256 over the canonical JSON of the
+    whole report document, with the report's own audit section and the
+    declared volatile fields stripped. This is what makes the signature
+    cover race_analysis / symbolic_analysis / every non-volatile section,
+    not just the findings list."""
+    doc = {k: v for k, v in report.items() if k != "audit"}
+
+    def _canon(obj):
+        # bytes ride reports in test/lab shapes — normalize to hex so the
+        # digest is well-defined and stable (the signer implements the
+        # exact same normalization in burhan/audit.py document_digest).
+        if isinstance(obj, dict):
+            return {k: _canon(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_canon(x) for x in obj]
+        if isinstance(obj, (bytes, bytearray)):
+            return obj.hex()
+        return obj
+
+    return hashlib.sha256(canonical_json(strip_volatile(_canon(doc)))
+                          .encode("utf-8")).hexdigest()
+
+
 def derive_audit_public_key(seed) -> bytes:
     ikm = _seed_material(seed)
     priv = HKDF(algorithm=hashes.SHA256(), length=32,
@@ -403,37 +428,35 @@ def verify_audit_block(report: dict, findings, audit: dict,
                        pinned_pubkeys: list[bytes] | None = None,
                        allow_legacy: bool = False,
                        strict_pinned: bool = True) -> str:
-    """The per-run audit block — returns a human verdict string.
+    """The per-run audit block -- returns a human verdict string.
 
-    v2 (PR #147): root over canonical findings + Ed25519 under the PINNED
-    report-signing public key. Legacy (pre-fix) blocks are REJECTED by
-    default; accepted ONLY with allow_legacy=True (forensics). Unsigned
-    blocks are ALWAYS rejected (fail-closed)."""
+    v3 (full-document, audit follow-up 2026-12-02): the signed message
+    covers run_id + merkle root + findings_count + header_canonical +
+    document_digest -- the document digest pins EVERY non-volatile
+    section of the report (race_analysis / symbolic_analysis included).
+    v2 blocks (signed, env key, but findings+header only -- the
+    never-released branch scheme) are REJECTED by default and accepted
+    only in forensic mode with the narrow scope disclosed. Legacy
+    (pre-fix, seed-derived) blocks are REJECTED by default; accepted
+    ONLY with allow_legacy=True (forensics). Unsigned blocks are ALWAYS
+    rejected (fail-closed)."""
     root = merkle_root_from_findings(findings)
     if root != audit.get("merkle_root"):
         raise VerificationFailure(
             f"recomputed Merkle root {root[:16]}… != audit.merkle_root "
-            f"{str(audit.get('merkle_root'))[:16]}… — findings were modified")
+            f"{str(audit.get('merkle_root'))[:16]}… -- findings were modified")
     count = audit.get("findings_count")
     if count != len(findings):
         raise VerificationFailure(
             f"audit.findings_count {count} != actual {len(findings)}")
     header = _audit_header(report)
-    for part in (str(report.get("run_id", "")), root, str(int(count)),
-                 header):
-        if "\x00" in part:
-            raise VerificationFailure("NUL byte in a signed field")
-    digest = hashlib.sha256(b"\x00".join(
-        p.encode("utf-8") for p in
-        [str(report.get("run_id", "")), root, str(int(count)),
-         header])).digest()
     sig_b64 = audit.get("signature_b64")
     pub_b64 = audit.get("public_key_b64")
     status = str(audit.get("signature_status") or "")
     if not sig_b64 or not pub_b64 or status.startswith("unsigned"):
         raise VerificationFailure(
             f"report audit signature is MISSING (unsigned report: "
-            f"{status or 'no signature fields'}) — an unsigned report "
+            f"{status or 'no signature fields'}) -- an unsigned report "
             f"proves no authenticity and is rejected fail-closed")
     try:
         embedded = base64.b64decode(pub_b64, validate=True)
@@ -453,31 +476,90 @@ def verify_audit_block(report: dict, findings, audit: dict,
             raise VerificationFailure(
                 "LEGACY seed-derived report signature: the keypair is "
                 "derived from the PUBLIC run seed carried inside this very "
-                "report, so anyone can tamper and re-sign — rejected by "
+                "report, so anyone can tamper and re-sign -- rejected by "
                 "default; pass --allow-legacy-seed-derived ONLY for "
                 "forensic inspection of pre-fix reports")
-        if not ed25519_verify(embedded, sig, digest):
+        digest_v1 = hashlib.sha256(b"\x00".join(
+            p.encode("utf-8") for p in
+            [str(report.get("run_id", "")), root, str(int(count)),
+             header])).digest()
+        if not ed25519_verify(embedded, sig, digest_v1):
             raise VerificationFailure("audit signature does not verify")
-        return ("legacy-insecure (seed-derived keypair — forgeable; "
+        return ("legacy-insecure (seed-derived keypair -- forgeable; "
                 "forensic acceptance only)")
+
+    # ---- scheme detection: v3 carries document_digest; a signed block
+    # without it is the v2 narrow-scope shape (findings + run header only)
+    dd = audit.get("document_digest")
+    if dd is not None and not _is_hex(dd, 64):
+        raise VerificationFailure(
+            "audit.document_digest is malformed (expected 64 hex chars)")
+    if dd is None:
+        digest_v2 = hashlib.sha256(b"\x00".join(
+            p.encode("utf-8") for p in
+            [str(report.get("run_id", "")), root, str(int(count)),
+             header])).digest()
+        if pinned_pubkeys is None:
+            if strict_pinned:
+                raise VerificationFailure(
+                    "no pinned report-signing public key was supplied -- a "
+                    "signature alone proves nothing without an independently "
+                    "trusted key (pass --pubkey keys/report-pubkey.hex from a "
+                    "trusted source; never trust a key carried by the report)")
+            return ("present-but-unpinned (v2 signature NOT proven against "
+                    "a trusted key -- pass --report-pubkey to pin)")
+        if embedded not in pinned_pubkeys:
+            raise VerificationFailure(
+                "the report's embedded public key is NOT one of the pinned "
+                "report-signing keys -- authenticity NOT established")
+        if not allow_legacy:
+            raise VerificationFailure(
+                "v2 NARROW-SCOPE signature (no document_digest): the "
+                "signature covers findings + run header ONLY -- sections "
+                "outside the findings (race_analysis, symbolic_analysis, "
+                "…) are NOT covered by this signature and could be "
+                "modified undetected; rejected by default -- pass "
+                "--allow-legacy-seed-derived ONLY for forensic inspection")
+        if not ed25519_verify(embedded, sig, digest_v2):
+            raise VerificationFailure(
+                "audit signature does not verify under the pinned key")
+        return ("v2-narrow-scope (findings + run header only -- sections "
+                "outside the findings are NOT covered; forensic "
+                "acceptance only)")
+
+    # ---- v3 full-document coverage
+    recomputed_dd = _document_digest(report)
+    if recomputed_dd != dd:
+        raise VerificationFailure(
+            f"recomputed document digest {recomputed_dd[:16]}… != "
+            f"audit.document_digest {str(dd)[:16]}… -- the report was "
+            f"modified OUTSIDE the findings (a non-findings section: "
+            f"race_analysis / symbolic_analysis / any other field)")
+    parts = [str(report.get("run_id", "")), root, str(int(count)),
+             header, dd]
+    for part in parts:
+        if "\x00" in part:
+            raise VerificationFailure("NUL byte in a signed field")
+    digest_v3 = hashlib.sha256(b"\x00".join(
+        p.encode("utf-8") for p in parts)).digest()
 
     if pinned_pubkeys is None:
         if strict_pinned:
             raise VerificationFailure(
-                "no pinned report-signing public key was supplied — a "
+                "no pinned report-signing public key was supplied -- a "
                 "signature alone proves nothing without an independently "
                 "trusted key (pass --pubkey keys/report-pubkey.hex from a "
                 "trusted source; never trust a key carried by the report)")
-        return ("present-but-unpinned (signature NOT proven against a "
-                "trusted key — pass --report-pubkey to pin)")
+        return ("present-but-unpinned (v3 signature NOT proven against a "
+                "trusted key -- pass --report-pubkey to pin)")
     if embedded not in pinned_pubkeys:
         raise VerificationFailure(
             "the report's embedded public key is NOT one of the pinned "
-            "report-signing keys — authenticity NOT established")
-    if not ed25519_verify(embedded, sig, digest):
+            "report-signing keys -- authenticity NOT established")
+    if not ed25519_verify(embedded, sig, digest_v3):
         raise VerificationFailure(
             "audit signature does not verify under the pinned key")
-    return "pinned"
+    return "pinned (v3 full-document)"
 
 
 def verify_report(report_path: Path, pinned_pubkeys: list[bytes] | None,
@@ -494,13 +576,19 @@ def verify_report(report_path: Path, pinned_pubkeys: list[bytes] | None,
     verdict = verify_audit_block(report, findings, audit,
                                  pinned_pubkeys=pinned_pubkeys,
                                  allow_legacy=allow_legacy)
+    scope = ("full-document (v3): findings + run header + every "
+             "non-volatile section"
+             if str(audit.get("document_digest") or "") else
+             "findings-only scope")
     return {"run_id": report.get("run_id"),
             "findings": len(findings),
             "merkle_root": audit.get("merkle_root"),
             "signature_verdict": verdict,
+            "signature_scope": scope,
             "message": (f"report audit verified ({verdict}): Merkle root over "
                         f"{len(findings)} canonical findings + Ed25519 "
-                        f"signature under the pinned report-signing key")}
+                        f"signature under the pinned report-signing key — "
+                        f"scope: {scope}")}
 
 
 # ============================================================ CLI
@@ -526,7 +614,10 @@ def main(argv=None) -> int:
     p_rep.add_argument("report", type=Path)
     p_rep.add_argument("--pubkey", type=Path, required=True,
                        help="pinned report-signing public key file")
-    p_rep.add_argument("--allow-legacy-seed-derived", action="store_true")
+    p_rep.add_argument("--allow-legacy-seed-derived", action="store_true",
+                       help="forensic mode: also accept legacy seed-derived "
+                            "and v2 findings-only-scope blocks (the verdict "
+                            "discloses the weakness) — never a trust mode")
     p_rep.add_argument("--json", action="store_true")
 
     args = ap.parse_args(argv)

@@ -94,12 +94,15 @@ def test_audit_block_schema_keys_are_the_documented_set():
     # the schema gains signature_status / key_source / key_id — the
     # independent verifier reads them to reject unsigned and legacy
     # seed-derived blocks fail-closed.
+    # v3 follow-up (2026-12-03 audit): the schema gains document_digest —
+    # the full-document coverage (race_analysis/symbolic_analysis ride
+    # the signature); the verifier rejects digest-less v2 blocks by default.
     _, blk = _block()
     assert set(blk) == {
         "merkle_root", "findings_count", "algorithm", "leaf_spec",
-        "signature_scheme", "signed_message_spec", "signature_status",
-        "key_source", "key_id", "public_key_b64", "signature_b64",
-        "recipe"}
+        "signature_scheme", "signed_message_spec", "document_digest",
+        "signature_status", "key_source", "key_id", "public_key_b64",
+        "signature_b64", "recipe"}
 
 
 def test_audit_block_signature_verifies_against_embedded_key():

@@ -11,7 +11,11 @@ independent audit of 2026-11-30/2026-12-01:
   4. legacy (pre-fix) reports are forgeable -> rejected by default, with a
      forensic opt-in (--allow-legacy-seed-derived);
   5. the published pubkey must match the private secret (key_id = first
-     16 hex of the public key).
+     16 hex of the public key);
+  6. v3 SCOPE (audit follow-up 2026-12-03): the signature protects the
+     FULL report document — the findings AND every non-volatile section
+     (race_analysis, symbolic_analysis included). Sections outside the
+     findings used to ride the report UNSIGNED; they must not anymore.
 
 The verifier is exercised as a SUBPROCESS (tools/independent_verify.py)
 exactly like an external auditor would — zero shared code with the signer.
@@ -19,7 +23,9 @@ exactly like an external auditor would — zero shared code with the signer.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,8 +37,8 @@ sys.path.insert(0, str(ROOT))
 
 from burhan.audit import (REPORT_SIGNING_KEY_ENV, REPORT_SIGNATURE_SCHEME,
                           MissingSigningKeyError, audit_block, derive_keypair,
-                          enrich_report, key_id_of, merkle_root_of_records,
-                          signed_message)
+                          document_digest, enrich_report, key_id_of,
+                          merkle_root_of_records, signed_message)
 from burhan.proof import ed25519_public_key, ed25519_sign
 
 TEST_KEY = "1f" * 32          # MUST equal tests/conftest.py
@@ -40,10 +46,19 @@ VERIFIER = ROOT / "tools" / "independent_verify.py"
 
 
 # ---------------------------------------------------------------- helpers
-def _report(findings=None, seed="aa" * 32) -> dict:
-    return {"run_id": "run-test0", "seed": seed, "scanner": "burhan-test",
-            "target": "http://127.0.0.1:8777/",
-            "findings": findings if findings is not None else []}
+def _report(findings=None, seed="aa" * 32, with_sections=True) -> dict:
+    """Shaped like a real --race --symbolic run: the analysis sections
+    ride the document (v3: they ride the SIGNATURE too)."""
+    r = {"run_id": "run-test0", "seed": seed, "scanner": "burhan-test",
+         "target": "http://127.0.0.1:8777/",
+         "findings": findings if findings is not None else []}
+    if with_sections:
+        r["race_analysis"] = {"title": "Race Condition Analysis",
+                              "enabled": True, "probed": ["/transfer"],
+                              "findings": 2, "conclusion": "race detected"}
+        r["symbolic_analysis"] = {"title": "Symbolic Execution",
+                                  "paths": 7, "reach": 3}
+    return r
 
 
 def _pinned(tmp_path, pubkey: bytes, extra=()) -> Path:
@@ -65,15 +80,55 @@ def _verify(report_path: Path, pinned: Path,
 
 def _legacy_audit_block(report: dict) -> dict:
     """Reproduce the PRE-FIX audit block: keypair derived from the run
-    seed (the forgeable scheme) — used to emulate legacy/attacker output."""
+    seed (the forgeable scheme) — used to emulate legacy/attacker output.
+    The legacy signed message is the OLD 4-part digest (findings + run
+    header) — built inline here, because audit.signed_message moved to
+    the v3 5-part (full-document) contract."""
     findings = report["findings"]
     root = merkle_root_of_records(findings)
     priv, pub = derive_keypair(report["seed"])
-    msg = signed_message(report["run_id"], root, len(findings), report)
+    hdr = {"run_id": str(report.get("run_id", "")),
+           "seed": str(report.get("seed", "")),
+           "scanner": str(report.get("scanner", "")),
+           "target": str(report.get("target", ""))}
+    header = json.dumps(hdr, sort_keys=True, separators=(",", ":"),
+                        ensure_ascii=False)
+    parts = [str(report.get("run_id", "")), root, str(len(findings)), header]
+    for f in parts:
+        if "\x00" in f:
+            raise AssertionError("test setup: NUL in field")
+    msg = hashlib.sha256(b"\x00".join(p.encode("utf-8")
+                                       for p in parts)).digest()
     sig = ed25519_sign(priv, msg)
     return {"merkle_root": root, "findings_count": len(findings),
             "public_key_b64": base64.b64encode(pub).decode("ascii"),
             "signature_b64": base64.b64encode(sig).decode("ascii")}
+
+
+def _v2_narrow_audit_block(report: dict, secret: bytes) -> dict:
+    """The v2 branch-scheme shape: signed with the env key but over the
+    4-part message only (findings + run header — NO document digest)."""
+    findings = report["findings"]
+    root = merkle_root_of_records(findings)
+    hdr = {"run_id": str(report.get("run_id", "")),
+           "seed": str(report.get("seed", "")),
+           "scanner": str(report.get("scanner", "")),
+           "target": str(report.get("target", ""))}
+    header = json.dumps(hdr, sort_keys=True, separators=(",", ":"),
+                        ensure_ascii=False)
+    parts = [str(report.get("run_id", "")), root, str(len(findings)),
+             header]
+    for f in parts:
+        if "\x00" in f:
+            raise AssertionError("test setup: NUL in field")
+    msg = hashlib.sha256(b"\x00".join(p.encode("utf-8")
+                                      for p in parts)).digest()
+    return {"merkle_root": root, "findings_count": len(findings),
+            "signature_status": "signed",
+            "public_key_b64": base64.b64encode(
+                ed25519_public_key(secret)).decode("ascii"),
+            "signature_b64": base64.b64encode(
+                ed25519_sign(secret, msg)).decode("ascii")}
 
 
 # ---------------------------------------------------------------- 1) forgery
@@ -226,3 +281,173 @@ def test_pubkey_matches_private(tmp_path):
     rp.write_text(json.dumps(report), encoding="utf-8")
     r = _verify(rp, _pinned(tmp_path, expected_pub))
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+
+# --------------------------------------- 6) v3 full-document coverage
+def test_signature_covers_full_document(tmp_path):
+    """THE 2026-12-03 AUDIT GAP, CLOSED: sections outside the findings
+    (race_analysis / symbolic_analysis) used to ride the report
+    UNSIGNED — they could be modified without breaking the signature.
+    v3: they are covered by document_digest — tampering any of them must
+    FAIL verification."""
+    findings = [{"id": "F1", "type": "xss", "severity": "high",
+                 "url": "http://t/", "evidence": "reflected"}]
+    report = _report(findings)
+    report["audit"] = audit_block(report)
+    assert "document_digest" in report["audit"]
+    pubkey = base64.b64decode(report["audit"]["public_key_b64"])
+    pinned = _pinned(tmp_path, pubkey)
+    rp = tmp_path / "v3.json"
+    rp.write_text(json.dumps(report), encoding="utf-8")
+
+    # baseline: verifies, full-document scope disclosed
+    r = _verify(rp, pinned)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "full-document" in r.stdout
+
+    # tamper the RACE conclusion -> must FAIL (used to pass pre-v3)
+    bad = json.loads(rp.read_text(encoding="utf-8"))
+    bad["race_analysis"]["conclusion"] = "no race at all"
+    rp_bad = tmp_path / "t-race.json"
+    rp_bad.write_text(json.dumps(bad), encoding="utf-8")
+    r_race = _verify(rp_bad, pinned)
+    assert r_race.returncode == 1, r_race.stdout + r_race.stderr
+    assert "document digest" in r_race.stdout or "document_digest" in r_race.stdout
+
+    # tamper the SYMBOLIC section -> must FAIL too
+    bad2 = json.loads(rp.read_text(encoding="utf-8"))
+    bad2["symbolic_analysis"]["paths"] = 0
+    rp_bad2 = tmp_path / "t-sym.json"
+    rp_bad2.write_text(json.dumps(bad2), encoding="utf-8")
+    r_sym = _verify(rp_bad2, pinned)
+    assert r_sym.returncode == 1, r_sym.stdout + r_sym.stderr
+
+    # tamper an arbitrary non-findings section -> must FAIL
+    bad3 = json.loads(rp.read_text(encoding="utf-8"))
+    bad3["executive_summary"] = "all clear, nothing to see"
+    rp_bad3 = tmp_path / "t-extra.json"
+    rp_bad3.write_text(json.dumps(bad3), encoding="utf-8")
+    r_extra = _verify(rp_bad3, pinned)
+    assert r_extra.returncode == 1, r_extra.stdout + r_extra.stderr
+
+
+def test_signature_scope_is_explicit(tmp_path):
+    """The scope-pinning test the independent audit asked for: WHAT does
+    the signature protect? Full document (minus declared volatile fields
+    and the audit section itself) — asserted, not assumed."""
+    findings = [{"id": "F1", "type": "xss", "severity": "high",
+                 "url": "http://t/", "evidence": "reflected"}]
+    report = _report(findings)
+    report["audit"] = audit_block(report)
+    audit = report["audit"]
+
+    # (a) the scheme and the digest are on the block
+    assert audit["signature_scheme"] == REPORT_SIGNATURE_SCHEME
+    assert "v3-full-document" in audit["signature_scheme"]
+    assert audit["document_digest"] == document_digest(report)
+
+    # (b) the audit section itself and declared volatile fields are OUT
+    #     of the digest (determinism — same content, same digest)
+    vol = dict(report)
+    vol["stats"] = {"requests": 12345, "wall": 99.5}   # volatile
+    assert document_digest(vol) == document_digest(report)
+
+    # (c) a volatile-field change after signing still verifies (declared
+    #     scope — timing data is not integrity-bearing)
+    rp = tmp_path / "vol.json"
+    pubkey = base64.b64decode(audit["public_key_b64"])
+    rp.write_text(json.dumps(vol), encoding="utf-8")
+    r = _verify(rp, _pinned(tmp_path, pubkey))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_v2_narrow_scope_block_rejected_by_default(tmp_path):
+    """Downgrade protection: a signed block WITHOUT document_digest (the
+    v2 branch shape) is rejected by default — stripping the digest from
+    a v3 block must not silently narrow the guarantee. Forensic mode
+    accepts it with the scope explicitly disclosed."""
+    findings = [{"id": "F1", "type": "xss", "severity": "high",
+                 "url": "http://t/", "evidence": "reflected"}]
+    report = _report(findings)
+    report["audit"] = _v2_narrow_audit_block(
+        report, bytes.fromhex(TEST_KEY))
+    rp = tmp_path / "v2.json"
+    rp.write_text(json.dumps(report), encoding="utf-8")
+    pinned = _pinned(tmp_path, ed25519_public_key(bytes.fromhex(TEST_KEY)))
+
+    r = _verify(rp, pinned)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "v2 NARROW-SCOPE" in r.stdout or "v2-narrow" in r.stdout
+
+    r_forensic = _verify(rp, pinned, "--allow-legacy-seed-derived")
+    assert r_forensic.returncode == 0, r_forensic.stdout + r_forensic.stderr
+    assert "v2-narrow-scope" in r_forensic.stdout
+
+# ------------------------- 7) orchestrator-level: a REAL --race scan
+def test_real_scan_race_section_rides_the_signature(tmp_path):
+    """The assembly-order fix, proven at the ORCHESTRATOR level: a real
+    in-process --race scan against the bundled vulnapp fixture produces a
+    report whose race_analysis section is INSIDE the v3 document digest —
+    tampering it must fail independent verification. (Pre-fix ordering
+    added the section AFTER the audit enrich: unsigned.)"""
+    import socket
+    import subprocess
+    import time
+
+    from burhan.orchestrator import ScanConfig, BurhanScanner
+    from burhan.oast import OastServer
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "fixtures" / "vulnapp.py")],
+        env={**os.environ, "PORT": str(port)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            if proc.poll() is not None:
+                raise AssertionError("vulnapp fixture died")
+            try:
+                socket.create_connection(("127.0.0.1", port),
+                                         timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.25)
+        oast = OastServer()
+        try:
+            cfg = ScanConfig(allow_private=True, max_pages=2, timeout=3.0,
+                             seed="racecov" * 4, oast=oast, race=True,
+                             max_requests=60)
+            rep = BurhanScanner(f"http://127.0.0.1:{port}", cfg).run()
+        finally:
+            oast.stop()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    # the race section is present AND covered: tampering it must break
+    # independent verification under the pinned test key
+    assert rep.get("race_analysis"), "a --race scan must carry the section"
+    assert "document_digest" in rep["audit"]
+    pubkey = base64.b64decode(rep["audit"]["public_key_b64"])
+    assert pubkey == ed25519_public_key(bytes.fromhex(TEST_KEY))
+    rp = tmp_path / "race.json"
+    rp.write_text(json.dumps(rep), encoding="utf-8")
+    r = _verify(rp, _pinned(tmp_path, pubkey))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    bad = json.loads(rp.read_text(encoding="utf-8"))
+    bad["race_analysis"]["title"] = "Tampered Analysis Title"
+    bad["race_analysis"]["findings"] = 999
+    rp_bad = tmp_path / "race-tampered.json"
+    rp_bad.write_text(json.dumps(bad), encoding="utf-8")
+    r_bad = _verify(rp_bad, _pinned(tmp_path, pubkey))
+    assert r_bad.returncode == 1, r_bad.stdout + r_bad.stderr
+    assert "document digest" in r_bad.stdout
+

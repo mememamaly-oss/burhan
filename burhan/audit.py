@@ -42,8 +42,12 @@ Design rules (all pinned by the axis-14 wing):
      the axis-8 primitive (which rejects empty lists by its own contract).
   5. THE SIGNED MESSAGE is the SHA-256 digest of
      run_id \x00 merkle_root \x00 findings_count \x00 header_canonical
-     (the separator makes field-content collisions impossible); the
-     Ed25519 signature covers the 32-byte digest.
+     \x00 document_digest (the separator makes field-content collisions
+     impossible); the Ed25519 signature covers the 32-byte digest.
+     v3 (full-document coverage, audit follow-up 2026-12-02): the
+     document_digest pins EVERY non-volatile section of the report —
+     race_analysis and symbolic_analysis included — so the signature
+     guarantees the WHOLE report document, not just the findings list.
   6. A RANDOM SEED (no seed passed) makes no reproducibility claim — the
      signature stays honest for that run alone. ORD-001-REMAND (RT-03):
      the RUN seed is os.urandom(32) hex (256-bit, core.new_run_id) — never
@@ -77,7 +81,7 @@ __all__ = [
     "SIGNED_MESSAGE_SPEC", "RECIPE_DOC", "AUDIT_RECIPE", "VOLATILE_KEYS",
     "canonical_finding", "finding_leaf", "merkle_root_of_records",
     "header_canonical", "signed_message", "derive_keypair",
-    "report_signing_keypair", "key_id_of",
+    "report_signing_keypair", "key_id_of", "document_digest",
     "SeedPolicyError", "MissingSigningKeyError", "MIN_SEED_BYTES",
     "audit_block", "enrich_report",
 ]
@@ -90,13 +94,15 @@ LEAF_SPEC = "canonical-json-sorted-compact-utf8-volatile-excluded"
 SIGNATURE_SCHEME = "Ed25519-RFC8032-pure-stdlib"
 SIGNED_MESSAGE_SPEC = (
     "sha256(run_id \\x00 merkle_root \\x00 findings_count \\x00 "
-    "header_canonical) — the 32-byte digest; the Ed25519 signature "
-    "covers the digest")
+    "header_canonical \\x00 document_digest) — the 32-byte digest; the "
+    "Ed25519 signature covers the digest. v3: document_digest pins the "
+    "FULL report document (audit section and declared volatile fields "
+    "excluded) — race_analysis/symbolic_analysis ride the signature")
 RECIPE_DOC = "AUDIT_VERIFICATION.md"
 
 # ---- the REPORT signing key (PR #147 key-separation fix) ---------------------
 REPORT_SIGNING_KEY_ENV = "BURHAN_REPORT_SIGNING_KEY_HEX"
-REPORT_SIGNATURE_SCHEME = "Ed25519-RFC8032-pure;report-signing-key-v2"
+REPORT_SIGNATURE_SCHEME = "Ed25519-RFC8032-pure;report-signing-key-v3-full-document"
 KEY_ID_HEX_CHARS = 16
 
 
@@ -144,8 +150,12 @@ AUDIT_RECIPE = (
     "1) For each verified finding record in report.findings, compute "
     "leaf_i = sha256(canonical(record)).\n"
     "2) Build the Merkle tree. The result must equal report.audit.merkle_root.\n"
-    "3) Compute the signed message digest.\n"
-    "4) Verify the Ed25519 signature under the PROJECT'S PINNED "
+    "3) Compute the full-document digest: sha256(canonical(report minus "
+    "its audit section, declared volatile fields stripped)) — the result "
+    "must equal report.audit.document_digest (v3: the signature covers "
+    "the WHOLE report document, not just the findings).\n"
+    "4) Compute the signed message digest.\n"
+    "5) Verify the Ed25519 signature under the PROJECT'S PINNED "
     "REPORT-SIGNING PUBLIC KEY — keys/report-pubkey.hex from a trusted "
     "source, NEVER a key carried by the report itself."
 )
@@ -186,10 +196,45 @@ def header_canonical(report: dict) -> str:
                       ensure_ascii=False)
 
 
+def document_digest(report: dict) -> str:
+    """sha256 over the canonical JSON of the WHOLE report document — the
+    full-document coverage of the v3 signature (audit follow-up
+    2026-12-02).
+
+    Scope, exactly: every section of the report rides the digest —
+    race_analysis, symbolic_analysis and any future section included —
+    with exactly two exclusions: (1) the report's own ``audit`` section
+    (a signature cannot cover itself), and (2) the DECLARED volatile set
+    (VOLATILE_KEYS — timings/notes/stats: stripped recursively, the same
+    determinism contract as the findings Merkle root). The digest is
+    therefore stable for the same content across re-serializations, and
+    any tampering of non-volatile content anywhere in the document
+    changes it — which is exactly what the v3 signature pins."""
+    doc = {k: v for k, v in report.items() if k != "audit"}
+
+    def _canon(obj):
+        # bytes ride reports in test/lab shapes (e.g. a bytes run seed) —
+        # normalize them to hex so the digest is well-defined and stable
+        # on BOTH sides of the verification (the independent verifier
+        # implements the exact same normalization).
+        if isinstance(obj, dict):
+            return {k: _canon(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_canon(x) for x in obj]
+        if isinstance(obj, (bytes, bytearray)):
+            return obj.hex()
+        return obj
+
+    return hashlib.sha256(
+        json.dumps(_strip_volatile(_canon(doc)), sort_keys=True,
+                   separators=(",", ":"), ensure_ascii=False)
+        .encode("utf-8")).hexdigest()
+
+
 def signed_message(run_id: str, root_hex: str, count: int,
                    report: dict) -> bytes:
     parts = [str(run_id), str(root_hex), str(int(count)),
-             header_canonical(report)]
+             header_canonical(report), document_digest(report)]
     for f in parts:
         if "\x00" in f:
             raise _VE("signed_message: NUL byte in a field")
@@ -264,6 +309,7 @@ def audit_block(report: dict, seed=None) -> dict:
         "leaf_spec": LEAF_SPEC,
         "signature_scheme": REPORT_SIGNATURE_SCHEME,
         "signed_message_spec": SIGNED_MESSAGE_SPEC,
+        "document_digest": document_digest(report),
         "signature_status": "signed",
         "key_source": REPORT_SIGNING_KEY_ENV,
         "key_id": key_id_of(pub),

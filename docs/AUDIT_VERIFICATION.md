@@ -59,10 +59,12 @@ python3 tools/independent_verify.py verify-bundle evidence/transparency-log/<run
 ```
 
 Exit code `0` = verified. Any tampering — a byte of a finding, a digit
-of the signature, a node of a Merkle path, or an entry signed with a
-different key — is rejected with a specific reason. Unsigned reports
-(missing signing key) and legacy seed-derived signatures are **rejected
-by default** (fail-closed).
+of the signature, a node of a Merkle path, an entry signed with a
+different key, or a modification of ANY non-volatile section outside the
+findings (`race_analysis` / `symbolic_analysis` / anything else — the v3
+document digest) — is rejected with a specific reason. Unsigned reports
+(missing signing key), legacy seed-derived signatures and v2
+findings-only-scope blocks are **rejected by default** (fail-closed).
 
 ## The manual way (no Sen files needed at all)
 
@@ -77,9 +79,18 @@ For a report `R` with findings list `F`:
 2. Build the tree: pair bottom-up, `node = SHA256(left || right)`;
    when a level has an odd count, duplicate its last hash once. The root
    must equal `R.audit.merkle_root` (empty set root is `SHA256(b"")`).
-3. Digest: `SHA256(run_id || 0x00 || merkle_root || 0x00 ||
-   findings_count || 0x00 || canonical({"run_id","seed","scanner","target"}))`.
-4. Verify the Ed25519 (RFC 8032) signature `audit.signature_b64` of
+3. **Document digest (v3)**: take the report WITHOUT its `audit`
+   section, recursively delete the volatile keys (step 1's list), also
+   recursively map any bytes value to its hex form, serialize canonically
+   (sorted keys, compact separators, UTF-8), and hash:
+   `document_digest = SHA256(utf8(canonical(R)))`. The result must equal
+   `R.audit.document_digest` — this is what makes the signature cover the
+   WHOLE report document (`race_analysis`, `symbolic_analysis` and any
+   other non-volatile section included), not just the findings list.
+4. Digest: `SHA256(run_id || 0x00 || merkle_root || 0x00 ||
+   findings_count || 0x00 || canonical({"run_id","seed","scanner","target"})
+   || 0x00 || document_digest)`.
+5. Verify the Ed25519 (RFC 8032) signature `audit.signature_b64` of
    the digest under the project's **pinned report-signing public key**
    (`keys/report-pubkey.hex`, first line = current key, further lines =
    trusted history) — the embedded `audit.public_key_b64` (32 raw bytes,
@@ -93,7 +104,11 @@ For a report `R` with findings list `F`:
    from the public run seed (salt `SENTINEL-axis14-ed25519-HKDF-SHA256-v1`,
    info `axis14-ed25519-keypair`, IKM = the report's seed, ≥64-char hex
    decodes as hex) are **forgeable** and rejected — opt in only for
-   forensics.
+   forensics. v2-shaped blocks (a signature without `document_digest` —
+   findings + run header only) are rejected by default as well:
+   stripping the digest from a v3 report must not silently narrow the
+   guarantee — forensic mode accepts them with the scope disclosed
+   (`v2-narrow-scope`).
 
 `openssl` path for step 4: build the SPKI PEM
 `302a300506032b6570032100` || pubkey, save the digest as `msg.bin` and

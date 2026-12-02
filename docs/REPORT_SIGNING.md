@@ -40,10 +40,14 @@ seed.
    `python3 scripts/generate_report_signing_key.py --out-pubkey keys/report-pubkey.hex`
    It draws the key with `secrets.token_bytes(32)` (CSPRNG), prints the
    private hex **once** and writes the public key.
-2. Store the private hex as the secret `BURHAN_REPORT_SIGNING_KEY_HEX`:
-   - scanner host: environment variable / vault entry;
-   - GitHub Actions (if CI signs repro reports): repository **secret**,
-     never an echoed variable, never a printed env dump.
+2. Store the private hex as the secret `BURHAN_REPORT_SIGNING_KEY_HEX`
+   on the **scanner host only** (environment variable / vault entry).
+   **The production key NEVER reaches GitHub Actions**: CI jobs run code
+   and tests from review branches, and branch code must never be able to
+   obtain the production signing key. CI signs its test artifacts with a
+   dedicated, pinned **CI test key** (public by construction — the same
+   key the pytest suite pins in `tests/conftest.py`); see "CI key policy"
+   below.
 3. Commit `keys/report-pubkey.hex` (the **public** key only) from that
    trusted machine. The repository intentionally ships **no production
    key material** — that is why this file is not part of the fix commit.
@@ -80,6 +84,40 @@ Rules:
   checked too — pass `--report-pubkey` to pin it (legacy blocks then
   FAIL); without it the verdict (`legacy-insecure` /
   `present-but-unpinned`) is disclosed in the output message.
+
+## What the signature covers (v3 — full-document)
+
+The signed message is the SHA-256 digest of
+`run_id ‖ 0x00 ‖ merkle_root ‖ 0x00 ‖ findings_count ‖ 0x00 ‖
+header_canonical ‖ 0x00 ‖ document_digest`, where:
+
+- `merkle_root` covers the canonical findings list (volatile fields
+  stripped), as before;
+- `document_digest` = SHA-256 over the canonical JSON of the **whole
+  report document** — with exactly two exclusions: the report's own
+  `audit` section (a signature cannot cover itself) and the declared
+  volatile set (timings/notes/stats — the same determinism contract as
+  the findings root).
+
+Consequence, pinned by tests: **every non-volatile section of the
+report rides the signature**. `race_analysis` and `symbolic_analysis`
+(added by `--race` / `--symbolic` runs) are covered — before v3 they
+were added after the audit enrich and rode the report *unsigned*, a gap
+flagged by the independent audit of 2026-12-03. A block whose signature
+does not carry a `document_digest` (the v2 branch shape:
+findings + run header only) is rejected by default; forensic mode
+accepts it with the scope disclosed (`v2-narrow-scope`).
+
+## CI key policy
+
+CI signs with the **pinned CI test key only** (public by construction).
+The production signing key is never configured as a GitHub Actions
+secret: a malicious or compromised PR could otherwise exfiltrate it or
+forge "officially signed" artifacts, since CI executes branch-controlled
+code. Reports produced by CI are test artifacts; production reports are
+signed on trusted operator machines with the production key, and
+production verification pins `keys/report-pubkey.hex`
+(owner-provisioned) — never a CI key.
 
 ## Rotation and revocation
 

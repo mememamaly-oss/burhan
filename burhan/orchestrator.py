@@ -2209,6 +2209,23 @@ class BurhanScanner:
         # construction; this catches any future accidental leakage path.
         if self.vault is not None:
             rep = self.vault.scrub(rep)
+        # AXIS-17 WIRE (ORD-002-WIRE): the race section rides the report ONLY
+        # when the operator passed --race (the order: without the flag the
+        # section never appears — a default scan never sets _race_section).
+        # v3 FULL-DOCUMENT SIGNATURE (audit follow-up 2026-12-02): the section
+        # is added BEFORE the audit enrich so report.audit.document_digest
+        # COVERS it — the signature guarantees the whole document, and the
+        # race conclusions are part of what the user relies on.
+        _race_sec = getattr(self, "_race_section", None)
+        if _race_sec is not None:
+            rep["race_analysis"] = _race_sec
+        # AXIS-18 (ORD-003): the symbolic section rides the report doc the
+        # same way — present ONLY when --symbolic ran; the stats copy feeds
+        # the store/HTML path. Also added BEFORE the audit enrich so the
+        # v3 document digest covers it.
+        _sym_sec = getattr(self, "_symbolic_section", None)
+        if _sym_sec is not None:
+            rep["symbolic_analysis"] = _sym_sec
         # Axis 14 (v4.4.1): the independently-auditable layer — LAZY import
         # (the apath pattern; the hot path never imports it at module level).
         # ADDITIVE ONLY: one "audit" section — no finding changed, no request
@@ -2231,21 +2248,6 @@ class BurhanScanner:
                                        f"{type(e).__name__}: {e}",
                                        evidence=f"failure {fid}",
                                        provenance="orchestrator:audit")
-        # AXIS-17 WIRE (ORD-002-WIRE): the race section rides the report ONLY
-        # when the operator passed --race (the order: without the flag the
-        # section never appears — a default scan never sets _race_section).
-        # Added AFTER the audit enrich so the axis-14 report signature (over
-        # the findings) is untouched by the section's presence.
-        _race_sec = getattr(self, "_race_section", None)
-        if _race_sec is not None:
-            rep["race_analysis"] = _race_sec
-        # AXIS-18 (ORD-003): the symbolic section rides the report doc the
-        # same way — present ONLY when --symbolic ran; the stats copy feeds
-        # the store/HTML path. Added after the audit enrich so the axis-14
-        # report signature (over the findings) is untouched by its presence.
-        _sym_sec = getattr(self, "_symbolic_section", None)
-        if _sym_sec is not None:
-            rep["symbolic_analysis"] = _sym_sec
         return rep
 
     def run(self) -> dict:

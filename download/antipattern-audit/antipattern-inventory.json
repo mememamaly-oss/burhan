@@ -2173,7 +2173,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2265,
+   "line": 2267,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — teardown must never mask",
    "func": "run",
@@ -2183,7 +2183,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2271,
+   "line": 2273,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001",
    "func": "run",
@@ -2193,7 +2193,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2320,
+   "line": 2322,
    "class": "BREAK",
    "code": "break",
    "func": "doctor",
@@ -2203,7 +2203,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2326,
+   "line": 2328,
    "class": "BREAK",
    "code": "break",
    "func": "doctor",
@@ -2213,7 +2213,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2495,
+   "line": 2497,
    "class": "FIRST[0]",
    "code": "assert len(hits) == 1 and \"…\" in hits[0].evidence[0].detail and \"BBBB\" not in hits[0].evidence[0].detail",
    "func": "doctor",
