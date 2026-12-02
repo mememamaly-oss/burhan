@@ -42,14 +42,16 @@ if "BURHAN_OWNER_GATE" not in os.environ:
 # production key: production keys are generated in a secure environment
 # (scripts/generate_report_signing_key.py) and provisioned as secrets —
 # see docs/REPORT_SIGNING.md.
-import pytest
-
+#
+# MAIN-ADAPTATION (vs PR #146's dev-based conftest): set at MODULE level,
+# the same session-wide pattern as BURHAN_OWNER_GATE above — main's suite
+# runs IN-PROCESS scans inside MODULE-scoped fixtures (r14 battery's
+# real_scan_result builds BurhanScanner directly), which run BEFORE any
+# function-scoped autouse fixture could pin the key. The fail-closed
+# absence path is still tested honestly: test_missing_signing_key_fails_closed
+# strips this variable itself via monkeypatch.delenv before asserting the
+# refusal.
 TEST_REPORT_SIGNING_KEY_HEX = "1f" * 32   # TEST-ONLY — 64 hex chars, 32 bytes
 
-
-@pytest.fixture(autouse=True)
-def _report_signing_key_env(monkeypatch):
-    """Pin the TEST-ONLY report-signing key for every test (and every CLI
-    subprocess they spawn — the environment is inherited)."""
-    monkeypatch.setenv("BURHAN_REPORT_SIGNING_KEY_HEX",
-                       TEST_REPORT_SIGNING_KEY_HEX)
+if "BURHAN_REPORT_SIGNING_KEY_HEX" not in os.environ:
+    os.environ["BURHAN_REPORT_SIGNING_KEY_HEX"] = TEST_REPORT_SIGNING_KEY_HEX
