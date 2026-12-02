@@ -78,13 +78,20 @@ jobs:
       # TRUNCATE/DDL) is derived below and used by the unit + integration
       # suites, so CI proves on every push the app runs privilege-limited.
       BURHAN_APP_DB_PASSWORD: ci-burhan-app-not-for-production
-      # Report-signing key (key separation, PR-1): the production secret once
-      # provisioned (BURHAN_REPORT_SIGNING_KEY_HEX repo secret); until then —
-      # and on fork PRs where secrets are invisible — the pinned CI-ONLY test
-      # key (public by construction, same key the pytest suite pins; NEVER a
-      # production key). A report is ALWAYS signed: fail-closed stays honored
-      # (a missing key = loud refusal; CI never emits an unsigned report).
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      # Report-signing key — CI POLICY (audit follow-up 2026-12-03, owner
+      # directive): CI signs with the pinned CI-ONLY TEST key and NOTHING
+      # else. The PRODUCTION signing key NEVER reaches GitHub Actions: CI
+      # jobs execute code + tests from review branches, and branch code
+      # must never be able to obtain the production signing key (a leaked
+      # PR could otherwise exfiltrate it or forge "official" signatures).
+      # The pinned test key is public by construction (the same key the
+      # pytest suite pins in tests/conftest.py); a report is ALWAYS signed
+      # and fail-closed stays honored (missing key = loud refusal, and CI
+      # never emits an unsigned report). PRODUCTION reports are signed on
+      # trusted operator machines with the production key, provisioned
+      # out-of-band per docs/REPORT_SIGNING.md; production verification
+      # pins keys/report-pubkey.hex (owner-provisioned), never a CI key.
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' 
     steps:
       - uses: actions/checkout@v4
 
@@ -257,8 +264,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     permissions:
       # DOGFOODING (owner order 2026-10-31, part 4.3): the engine's own
       # SARIF report of the bundled fixture is uploaded to the repository's
@@ -286,6 +294,20 @@ jobs:
       - name: Canonical full-platform run (verified campaign config; store persisted)
         run: |
           python3 scripts/ci_fixture_run.py --out-dir "$RUNNER_TEMP/ci-fixture"
+
+      # END-TO-END SIGNING PROOF (audit follow-up 2026-12-03): the produced
+      # report — race_analysis/symbolic_analysis included (the canonical run
+      # passes --race --symbolic) — must verify with the INDEPENDENT verifier
+      # under a pinned key: full-document (v3) coverage proven on every push,
+      # not only under pytest. The pinned key here is the PUBLIC key of the
+      # CI test key (public by construction; production verification pins
+      # keys/report-pubkey.hex, owner-provisioned — never this key).
+      - name: Independent verification of the signed report (pinned CI test key)
+        run: |
+          printf '%s\n' '43046bfe4092b3e94994eada15dcc20d8aaa07b658fd3954eb8e0efb8bdca5de' \
+            > "$RUNNER_TEMP/ci-fixture/ci-test-report-pubkey.hex"
+          python3 tools/independent_verify.py verify-report "$RUNNER_TEMP/ci-fixture/scan.json" \
+            --pubkey "$RUNNER_TEMP/ci-fixture/ci-test-report-pubkey.hex"
 
       - name: Benchmark regression gate (confusion vs ground truth)
         run: |
@@ -393,8 +415,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
       - uses: actions/checkout@v4
 
@@ -440,11 +463,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
       # (The attestation compares merkle_root/count/findings_sha256 — NOT
       # signatures — so a shared per-job key keeps the determinism gate
       # exactly as strict as before.)
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
       - uses: actions/checkout@v4
 
@@ -484,10 +508,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
       # (The transparency ENTRY key is the separate TRANSPARENCY_SEED secret,
       # wired at the sign step below.)
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
       - uses: actions/checkout@v4
 
@@ -564,9 +589,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
       # The action spawns the engine; the engine signs every report.
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
       - uses: actions/checkout@v4
 
@@ -699,9 +725,10 @@ jobs:
     # 90 leaves headroom for the benchmark + repro pair steps after it.
     timeout-minutes: 90
     env:
-      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # Report-signing key — CI TEST key only (see the web job comment: the
+      # production key NEVER reaches CI).
       # Needed by this job's benchmark + reproducibility-pair scan steps.
-      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
+      BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
       - uses: actions/checkout@v4
 
