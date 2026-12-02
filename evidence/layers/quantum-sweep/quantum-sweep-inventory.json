@@ -1,21 +1,21 @@
 {
- "when": "2026-11-10T01:44:26Z",
+ "when": "2026-12-02T18:06:07Z",
  "scanned": {
-  "python_files": 247,
-  "ts_files": 147
+  "python_files": 255,
+  "ts_files": 149
  },
  "raw_counts_by_class": {
-  "SILENT_EXCEPT": 350,
+  "SILENT_EXCEPT": 366,
   "TOCTOU": 14,
-  "WINDOWS_RESERVED_NAME": 81,
+  "WINDOWS_RESERVED_NAME": 86,
   "UNENCODED_READ": 3,
   "UNBOUNDED_GROWTH": 6,
   "FIRST_MATCH": 5,
   "FLOAT_EQUALITY": 8,
   "BARE_EXCEPT_REBIND": 5,
   "SILENT_CATCH": 1,
-  "EXPORT_UNROUTED": 2,
-  "ENTRYPOINT_UNREACHABLE": 66
+  "EXPORT_UNROUTED": 3,
+  "ENTRYPOINT_UNREACHABLE": 68
  },
  "cli_wiring": {
   "read_flags": [
@@ -211,9 +211,17 @@
  },
  "entrypoint_wiring": {
   "entry_files": 13,
-  "routed_defs": 403,
-  "engine_public_functions": 1146,
+  "routed_defs": 405,
+  "engine_public_functions": 1152,
   "flagged": [
+   {
+    "file": "burhan/audit.py",
+    "name": "SeedPolicyError"
+   },
+   {
+    "file": "burhan/audit.py",
+    "name": "derive_keypair"
+   },
    {
     "file": "burhan/authorized_targets.py",
     "name": "FetchError"
@@ -480,7 +488,7 @@
    }
   ]
  },
- "total": 541,
+ "total": 565,
  "hits": [
   {
    "file": "burhan/api.py",
@@ -534,7 +542,37 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 105,
+   "line": 104,
+   "class": "SILENT_EXCEPT",
+   "code": "except ValueError:",
+   "func": "_port_of",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "ledger": "QS-087",
+   "verdict": "LEDGERED(SILENT_EXCEPT)"
+  },
+  {
+   "file": "burhan/authorized_targets.py",
+   "line": 126,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_is_loopback",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "ledger": "AP-014",
+   "verdict": "LEDGERED(fail-closed-default)"
+  },
+  {
+   "file": "burhan/authorized_targets.py",
+   "line": 117,
+   "class": "SILENT_EXCEPT",
+   "code": "except ValueError:",
+   "func": "_is_loopback",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "ledger": "QS-087",
+   "verdict": "LEDGERED(SILENT_EXCEPT)"
+  },
+  {
+   "file": "burhan/authorized_targets.py",
+   "line": 135,
    "class": "SILENT_EXCEPT",
    "code": "except ValueError:",
    "func": "_is_loopback_or_private",
@@ -544,7 +582,7 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 108,
+   "line": 138,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_is_loopback_or_private",
@@ -554,7 +592,7 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 133,
+   "line": 163,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:            # noqa: BLE001 — unescape cannot fail on str",
    "func": "_normalize_page_text",
@@ -564,7 +602,7 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 194,
+   "line": 234,
    "class": "SILENT_EXCEPT",
    "code": "except FetchError as e:",
    "func": "authorize",
@@ -574,7 +612,7 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 223,
+   "line": 263,
    "class": "SILENT_EXCEPT",
    "code": "except (FetchError, ValueError) as e:",
    "func": "authorize",
@@ -584,12 +622,22 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 239,
+   "line": 279,
    "class": "SILENT_EXCEPT",
    "code": "except OSError as e:",
    "func": "authorize",
    "detail": "except swallows without re-raise/log/documented-safe comment",
    "ledger": "QS-090",
+   "verdict": "LEDGERED(SILENT_EXCEPT)"
+  },
+  {
+   "file": "burhan/authorized_targets.py",
+   "line": 117,
+   "class": "SILENT_EXCEPT",
+   "code": "except ValueError:",
+   "func": "_check",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "ledger": "QS-087",
    "verdict": "LEDGERED(SILENT_EXCEPT)"
   },
   {
@@ -804,7 +852,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 121,
+   "line": 136,
    "class": "SILENT_EXCEPT",
    "code": "except subprocess.TimeoutExpired:",
    "func": "run_benchmark",
@@ -814,17 +862,17 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 147,
+   "line": 162,
    "class": "TOCTOU",
    "code": "authz_cfg = json.load(open(_azp))",
    "func": "_run_benchmark_inner",
-   "detail": "'_azp' checked at line 146 then used here (two calls)",
+   "detail": "'_azp' checked at line 161 then used here (two calls)",
    "ledger": "AP-044",
    "verdict": "LEDGERED(state-load-race)"
   },
   {
    "file": "burhan/cli.py",
-   "line": 274,
+   "line": 289,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "repair_demo",
@@ -834,7 +882,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 927,
+   "line": 981,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — flag check must never mask results",
    "func": "main",
@@ -844,7 +892,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 866,
+   "line": 905,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — fall through to default",
    "func": "main",
@@ -854,7 +902,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 866,
+   "line": 905,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — fall through to default",
    "func": "_sigint_burhan",
@@ -864,7 +912,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 127,
+   "line": 142,
    "class": "WINDOWS_RESERVED_NAME",
    "code": "gt = json.load(open(os.path.join(os.path.dirname(__file__), \"..\", \"benchmarks\", \"ground_truth.json\"), encoding=\"utf-8\"))",
    "func": "_run_benchmark_inner",
@@ -874,7 +922,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 1127,
+   "line": 1186,
    "class": "WINDOWS_RESERVED_NAME",
    "code": "json.dump(bi, open(base_out + \".json\", \"w\", encoding=\"utf-8\"), indent=1, ensure_ascii=False)",
    "func": "main",
@@ -884,7 +932,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 147,
+   "line": 162,
    "class": "UNENCODED_READ",
    "code": "authz_cfg = json.load(open(_azp))",
    "func": "_run_benchmark_inner",
@@ -2064,7 +2112,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2412,
+   "line": 2438,
    "class": "SILENT_EXCEPT",
    "code": "except Exception as _ie:",
    "func": "doctor",
@@ -2074,7 +2122,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2422,
+   "line": 2448,
    "class": "SILENT_EXCEPT",
    "code": "except Exception as _pe:",
    "func": "doctor",
@@ -2084,7 +2132,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 322,
+   "line": 321,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_race_battery",
@@ -2094,7 +2142,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 1352,
+   "line": 1355,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_phases",
@@ -2104,7 +2152,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 1738,
+   "line": 1741,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_phases",
@@ -2114,7 +2162,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 643,
+   "line": 646,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_phases",
@@ -2124,7 +2172,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 1119,
+   "line": 1122,
    "class": "SILENT_EXCEPT",
    "code": "except AttributeError:",
    "func": "_run_phases",
@@ -2134,7 +2182,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2255,
+   "line": 2265,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — teardown must never mask",
    "func": "run",
@@ -2144,7 +2192,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2261,
+   "line": 2271,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001",
    "func": "run",
@@ -2154,7 +2202,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 322,
+   "line": 321,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "planner_gate",
@@ -2733,6 +2781,33 @@
    "verdict": "LEDGERED(SILENT_EXCEPT)"
   },
   {
+   "file": "docs/process/impact_v2.py",
+   "line": 165,
+   "class": "WINDOWS_RESERVED_NAME",
+   "code": "OUT.write_text(\"\\n\".join(md), encoding=\"utf-8\")",
+   "func": "-",
+   "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "docs/process/impact_v2.py",
+   "line": 36,
+   "class": "WINDOWS_RESERVED_NAME",
+   "code": "SEAL = json.load(open(WT / \"download/phaseC/seal/CLASSIFICATION.json\"))",
+   "func": "-",
+   "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "docs/process/impact_v2.py",
+   "line": 35,
+   "class": "WINDOWS_RESERVED_NAME",
+   "code": "CHS = {c[\"key\"]: c for c in yaml.safe_load(open(WT / \"download/phaseC/step1-generator/challenges-v20.3.0.yml\", encoding=\"utf-8\"))}",
+   "func": "-",
+   "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
+   "verdict": "NON_ENGINE"
+  },
+  {
    "file": "fixtures/chainapp.py",
    "line": 111,
    "class": "SILENT_EXCEPT",
@@ -2761,7 +2836,7 @@
   },
   {
    "file": "fixtures/rebind_fixture.py",
-   "line": 121,
+   "line": 133,
    "class": "SILENT_EXCEPT",
    "code": "except OSError as e:",
    "func": "do_GET",
@@ -2770,7 +2845,7 @@
   },
   {
    "file": "fixtures/rebind_fixture.py",
-   "line": 113,
+   "line": 125,
    "class": "SILENT_EXCEPT",
    "code": "except OSError as e:",
    "func": "do_GET",
@@ -2878,7 +2953,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1295,
+   "line": 1307,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2887,7 +2962,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1328,
+   "line": 1340,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2896,7 +2971,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1348,
+   "line": 1360,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2905,7 +2980,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1362,
+   "line": 1374,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2914,16 +2989,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1581,
-   "class": "SILENT_EXCEPT",
-   "code": "except Exception:",
-   "func": "do_POST",
-   "detail": "except swallows without re-raise/log/documented-safe comment",
-   "verdict": "NON_ENGINE"
-  },
-  {
-   "file": "fixtures/vulnapp.py",
-   "line": 1590,
+   "line": 1593,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2941,7 +3007,16 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1630,
+   "line": 1614,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "do_POST",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "fixtures/vulnapp.py",
+   "line": 1642,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -3417,6 +3492,15 @@
    "verdict": "NON_ENGINE"
   },
   {
+   "file": "scripts/ci_real_target_scan.py",
+   "line": 73,
+   "class": "SILENT_EXCEPT",
+   "code": "except urllib.error.HTTPError as http_err:",
+   "func": "main",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
    "file": "scripts/dismiss_r16_fixture_alerts.py",
    "line": 99,
    "class": "SILENT_EXCEPT",
@@ -3526,7 +3610,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 136,
+   "line": 181,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3535,7 +3619,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 202,
+   "line": 247,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3544,7 +3628,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 91,
+   "line": 279,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3553,7 +3637,43 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 151,
+   "line": 306,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 332,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 113,
+   "class": "SILENT_EXCEPT",
+   "code": "except OSError:",
+   "func": "run_campaigns",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 122,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 196,
    "class": "SILENT_EXCEPT",
    "code": "except SystemExit:",
    "func": "run_campaigns",
@@ -3562,7 +3682,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 153,
+   "line": 198,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3571,7 +3691,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 169,
+   "line": 214,
    "class": "SILENT_EXCEPT",
    "code": "except SystemExit:",
    "func": "run_campaigns",
@@ -3580,7 +3700,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 171,
+   "line": 216,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3589,7 +3709,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 190,
+   "line": 235,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns",
@@ -3598,7 +3718,16 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 91,
+   "line": 113,
+   "class": "SILENT_EXCEPT",
+   "code": "except OSError:",
+   "func": "_t",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 122,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_t",
@@ -3607,7 +3736,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 136,
+   "line": 181,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_json_or_none",
@@ -3616,7 +3745,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 151,
+   "line": 196,
    "class": "SILENT_EXCEPT",
    "code": "except SystemExit:",
    "func": "_reg",
@@ -3625,7 +3754,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 153,
+   "line": 198,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_reg",
@@ -3634,7 +3763,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 169,
+   "line": 214,
    "class": "SILENT_EXCEPT",
    "code": "except SystemExit:",
    "func": "_mon",
@@ -3643,7 +3772,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 171,
+   "line": 216,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_mon",
@@ -3652,7 +3781,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 190,
+   "line": 235,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_rate",
@@ -3661,10 +3790,46 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 202,
+   "line": 247,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_repro",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 279,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_http_headers",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 306,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_htmlfuzz",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 332,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_sarif_mut",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 113,
+   "class": "SILENT_EXCEPT",
+   "code": "except OSError:",
+   "func": "_rss_kb",
    "detail": "except swallows without re-raise/log/documented-safe comment",
    "verdict": "NON_ENGINE"
   },
@@ -3683,6 +3848,15 @@
    "class": "WINDOWS_RESERVED_NAME",
    "code": "base = json.load(open(os.path.join(",
    "func": "-",
+   "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/generate_report_signing_key.py",
+   "line": 74,
+   "class": "WINDOWS_RESERVED_NAME",
+   "code": "args.out_pubkey.write_text(\"\\n\".join(lines) + \"\\n\", encoding=\"utf-8\")",
+   "func": "main",
    "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
    "verdict": "NON_ENGINE"
   },
@@ -4444,7 +4618,7 @@
   },
   {
    "file": "tests/test_modernsec2.py",
-   "line": 507,
+   "line": 537,
    "class": "SILENT_EXCEPT",
    "code": "except OSError:",
    "func": "test_adversarial_A6_pinned_public_fetch_never_hits_internal",
@@ -4462,7 +4636,7 @@
   },
   {
    "file": "tests/test_modernsec2.py",
-   "line": 507,
+   "line": 537,
    "class": "SILENT_EXCEPT",
    "code": "except OSError:",
    "func": "_serve",
@@ -4471,29 +4645,29 @@
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 222,
+   "line": 225,
    "class": "TOCTOU",
    "code": "ast.parse(open(path).read())  # syntax-valid",
    "func": "test_vulnapp_fixture_exists_and_parses",
-   "detail": "'path' checked at line 221 then used here (two calls)",
+   "detail": "'path' checked at line 224 then used here (two calls)",
    "verdict": "NON_ENGINE"
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 228,
+   "line": 231,
    "class": "TOCTOU",
    "code": "gt = json.load(open(path))",
    "func": "test_ground_truth_json_loads_and_has_entries",
-   "detail": "'path' checked at line 227 then used here (two calls)",
+   "detail": "'path' checked at line 230 then used here (two calls)",
    "verdict": "NON_ENGINE"
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 235,
+   "line": 238,
    "class": "TOCTOU",
    "code": "data = json.load(open(path))",
    "func": "test_authz_accounts_json_loads",
-   "detail": "'path' checked at line 234 then used here (two calls)",
+   "detail": "'path' checked at line 237 then used here (two calls)",
    "verdict": "NON_ENGINE"
   },
   {
@@ -4726,6 +4900,15 @@
    "verdict": "NON_ENGINE"
   },
   {
+   "file": "tests/test_r20_concurrent_writers.py",
+   "line": 72,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_tail",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
    "file": "tests/test_race_prober.py",
    "line": 64,
    "class": "SILENT_EXCEPT",
@@ -4759,6 +4942,15 @@
    "code": "except OSError:",
    "func": "vulnapp",
    "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "tests/test_report_signing.py",
+   "line": 53,
+   "class": "WINDOWS_RESERVED_NAME",
+   "code": "p.write_text(\"\\n\".join([pubkey.hex(), *extra]) + \"\\n\",",
+   "func": "_pinned",
+   "detail": "dynamically built path at a file-creation sink — check reserved names / length on Windows",
    "verdict": "NON_ENGINE"
   },
   {
@@ -4925,10 +5117,19 @@
   },
   {
    "file": "tools/independent_verify.py",
-   "line": 152,
+   "line": 141,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "ed25519_verify",
+   "detail": "except swallows without re-raise/log/documented-safe comment",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "tools/independent_verify.py",
+   "line": 449,
+   "class": "SILENT_EXCEPT",
+   "code": "except VerificationFailure:",
+   "func": "verify_audit_block",
    "detail": "except swallows without re-raise/log/documented-safe comment",
    "verdict": "NON_ENGINE"
   },
@@ -4979,6 +5180,16 @@
    "verdict": "LEDGERED(EXPORT_UNROUTED)"
   },
   {
+   "file": "src/lib/engine.ts",
+   "line": 0,
+   "class": "EXPORT_UNROUTED",
+   "code": "scanDirFor",
+   "func": "-",
+   "detail": "exported symbol imported by tests but not routed through any app entry",
+   "ledger": "QS-240",
+   "verdict": "LEDGERED(EXPORT_UNROUTED)"
+  },
+  {
    "file": "src/lib/rate-limit.ts",
    "line": 0,
    "class": "EXPORT_UNROUTED",
@@ -4987,6 +5198,26 @@
    "detail": "exported symbol imported by tests but not routed through any app entry",
    "ledger": "QS-176",
    "verdict": "LEDGERED(EXPORT_UNROUTED)"
+  },
+  {
+   "file": "burhan/audit.py",
+   "line": 0,
+   "class": "ENTRYPOINT_UNREACHABLE",
+   "code": "SeedPolicyError",
+   "func": "-",
+   "detail": "public engine function referenced by tests but reachable from NO production entry point (cli/workflows/package.json/.sh; import-resolution aware)",
+   "ledger": "QS-242",
+   "verdict": "LEDGERED(ENTRYPOINT_UNREACHABLE)"
+  },
+  {
+   "file": "burhan/audit.py",
+   "line": 0,
+   "class": "ENTRYPOINT_UNREACHABLE",
+   "code": "derive_keypair",
+   "func": "-",
+   "detail": "public engine function referenced by tests but reachable from NO production entry point (cli/workflows/package.json/.sh; import-resolution aware)",
+   "ledger": "QS-241",
+   "verdict": "LEDGERED(ENTRYPOINT_UNREACHABLE)"
   },
   {
    "file": "burhan/authorized_targets.py",

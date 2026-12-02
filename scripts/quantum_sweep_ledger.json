@@ -2597,6 +2597,28 @@
    "reason": "documented test-only export: scanDirFor is the deterministic scan-directory path helper; the deterministic cancel-race test (tests/cancel-race.deterministic.test.ts, owner order 2026-11-13 decision 2) writes the engine's completed result.json there to reproduce the CI failure as a sequence with zero timing luck. Runtime callers resolve the same path via scan.resultPath / engineStartScan internally; the export exists so the test reproduces the engine's on-disk contract exactly",
    "scanner_class": "EXPORT_UNROUTED",
    "origin": "owner order 2026-11-13 decision 2 (deterministic reproduction)"
+  },
+  {
+   "id": "QS-241",
+   "file": "burhan/audit.py",
+   "code": "derive_keypair",
+   "class": "ENTRYPOINT_UNREACHABLE",
+   "reason": "compat-only API after the report-signing key separation (hardening PR-1, ported from PR #146): production signing reads the env-provisioned key (report_signing_keypair -> BURHAN_REPORT_SIGNING_KEY_HEX), so derive_keypair no longer sits on any production signing path; it remains the documented derivation for forensic inspection of pre-fix (legacy seed-derived) reports and the test surface that pins the HKDF contract (same pattern as QS-184: test-visible contract, not scheduling surface) [Wave B PR-1, 2026-12-02]",
+   "scanner_class": "ENTRYPOINT_UNREACHABLE",
+   "line": 0,
+   "classification": "compat-only-contract",
+   "origin": "Wave B PR-1 (report-signing key separation, port of #146 to main)"
+  },
+  {
+   "id": "QS-242",
+   "file": "burhan/audit.py",
+   "code": "SeedPolicyError",
+   "class": "ENTRYPOINT_UNREACHABLE",
+   "reason": "exception class of the compat-only seed-material policy: after the key separation (PR-1) no production entry point derives from a seed anymore, and tests must catch SeedPolicyError to verify the compat path's fail-closed refusal (short seeds rejected) — exactly the QS-184 precedent for exception contracts [Wave B PR-1, 2026-12-02]",
+   "scanner_class": "ENTRYPOINT_UNREACHABLE",
+   "line": 0,
+   "classification": "exception-contract",
+   "origin": "Wave B PR-1 (report-signing key separation, port of #146 to main)"
   }
  ]
 }

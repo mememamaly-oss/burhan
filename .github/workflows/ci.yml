@@ -78,6 +78,13 @@ jobs:
       # TRUNCATE/DDL) is derived below and used by the unit + integration
       # suites, so CI proves on every push the app runs privilege-limited.
       BURHAN_APP_DB_PASSWORD: ci-burhan-app-not-for-production
+      # Report-signing key (key separation, PR-1): the production secret once
+      # provisioned (BURHAN_REPORT_SIGNING_KEY_HEX repo secret); until then —
+      # and on fork PRs where secrets are invisible — the pinned CI-ONLY test
+      # key (public by construction, same key the pytest suite pins; NEVER a
+      # production key). A report is ALWAYS signed: fail-closed stays honored
+      # (a missing key = loud refusal; CI never emits an unsigned report).
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -249,6 +256,9 @@ jobs:
     name: Real fixture scan (canonical run + all report formats)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     permissions:
       # DOGFOODING (owner order 2026-10-31, part 4.3): the engine's own
       # SARIF report of the bundled fixture is uploaded to the repository's
@@ -382,6 +392,9 @@ jobs:
     name: Real target (OWASP Juice Shop v20.3.0 — container, unauth)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -426,6 +439,12 @@ jobs:
     name: Reproducibility attestation (two independent executions)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # (The attestation compares merkle_root/count/findings_sha256 — NOT
+      # signatures — so a shared per-job key keeps the determinism gate
+      # exactly as strict as before.)
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -464,6 +483,11 @@ jobs:
     name: Transparency log (sign this run + verify the committed log)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # (The transparency ENTRY key is the separate TRANSPARENCY_SEED secret,
+      # wired at the sign step below.)
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -539,6 +563,10 @@ jobs:
     name: GitHub Action dogfood (this commit, local ref)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # The action spawns the engine; the engine signs every report.
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -670,6 +698,10 @@ jobs:
     # with the suite at 82% — the ARM runner needs ~55 min for tests/ alone.
     # 90 leaves headroom for the benchmark + repro pair steps after it.
     timeout-minutes: 90
+    env:
+      # Report-signing key (key separation, PR-1) — see the web job comment.
+      # Needed by this job's benchmark + reproducibility-pair scan steps.
+      BURHAN_REPORT_SIGNING_KEY_HEX: ${{ secrets.BURHAN_REPORT_SIGNING_KEY_HEX || '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' }}
     steps:
       - uses: actions/checkout@v4
 
