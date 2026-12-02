@@ -65,5 +65,11 @@ data, and who reports findings exclusively through the private channel.
   this key must be treated as untrusted. See
   `docs/transparency-log-format.md` for the verification procedure and the
   key-rotation policy.
-- Scan reports additionally carry a per-run Ed25519 key derived from the
-  (public, by design) run seed — see `docs/AUDIT_VERIFICATION.md`.
+- Scan reports are signed with a dedicated Ed25519 report-signing key
+  provisioned as the secret `BURHAN_REPORT_SIGNING_KEY_HEX` (never derived
+  from any published value; missing/malformed key = loud refusal, no
+  unsigned report is emitted) — see `docs/REPORT_SIGNING.md` for
+  provisioning and rotation, and `docs/AUDIT_VERIFICATION.md` for the
+  verification procedure. Legacy reports whose signature key was derived
+  from the public run seed are rejected by the verifier by default
+  (forensic inspection only).
