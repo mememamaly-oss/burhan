@@ -98,6 +98,36 @@ def _host_of(base_url: str) -> str:
     return host
 
 
+def _port_of(base_url: str) -> int | None:
+    try:
+        return urllib.parse.urlsplit(base_url).port
+    except ValueError:
+        return None
+
+
+def _is_loopback(host: str) -> bool:
+    def _check(h):
+        try:
+            addr = ipaddress.ip_address(h)
+            if addr.is_loopback:
+                return True
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+                return addr.ipv4_mapped.is_loopback
+            return False
+        except ValueError:
+            return False
+
+    if _check(host):
+        return True
+    if host in ("localhost", "localhost."):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    return bool(infos) and all(_check(i[4][0]) for i in infos if i[4])
+
+
 def _is_loopback_or_private(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
@@ -162,14 +192,24 @@ def authorize(base_url: str, registry_path: str = DEFAULT_REGISTRY,
 
     # ---- self-hosted fixtures: the operator's own loopback/private host
     if _is_loopback_or_private(host):
+        port = _port_of(base_url)
+        is_loopback = _is_loopback(host)
         for t in reg["targets"]:
-            if t.get("kind") == "self-hosted" and \
-                    (t.get("match") or {}).get("loopback_or_private"):
-                return True, ("loopback/private target — the operator's own "
-                              "host (self-hosted fixtures: %s)"
-                              % ", ".join((t.get("covers") or [])[:3])), t["id"]
+            if t.get("kind") != "self-hosted":
+                continue
+            match = t.get("match") or {}
+            if not match.get("loopback_or_private"):
+                continue
+            if match.get("loopback") and not is_loopback:
+                continue
+            allowed_ports = match.get("ports")
+            if allowed_ports is not None and port not in allowed_ports:
+                continue
+            return True, ("loopback/private target — the operator's own "
+                          "host (self-hosted fixtures: %s)"
+                          % ", ".join((t.get("covers") or [])[:3])), t["id"]
         return False, ("loopback/private target but NO self-hosted entry in "
-                       "the registry"), None
+                       "the registry matches this host AND port"), None
 
     # ---- public targets: an entry with a scan-time-verified proof
     for t in reg["targets"]:
