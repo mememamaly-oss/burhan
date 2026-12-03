@@ -294,6 +294,9 @@ def test_signature_covers_full_document(tmp_path):
     findings = [{"id": "F1", "type": "xss", "severity": "high",
                  "url": "http://t/", "evidence": "reflected"}]
     report = _report(findings)
+    report["stats"] = {"requests": 37, "verified": 4,
+                       "rejected": 2, "duration": 1.25}
+    report["race_analysis"]["requests"] = 12
     report["audit"] = audit_block(report)
     assert "document_digest" in report["audit"]
     pubkey = base64.b64decode(report["audit"]["public_key_b64"])
@@ -331,6 +334,24 @@ def test_signature_covers_full_document(tmp_path):
     r_extra = _verify(rp_bad3, pinned)
     assert r_extra.returncode == 1, r_extra.stdout + r_extra.stderr
 
+    # Aggregate counters are evidence too: neither the stats container nor
+    # request counts inside analysis sections may be altered undetected.
+    bad_stats = json.loads(rp.read_text(encoding="utf-8"))
+    bad_stats["stats"]["requests"] += 1
+    rp_stats = tmp_path / "t-stats-count.json"
+    rp_stats.write_text(json.dumps(bad_stats), encoding="utf-8")
+    r_stats = _verify(rp_stats, pinned)
+    assert r_stats.returncode == 1, r_stats.stdout + r_stats.stderr
+    assert "document digest" in r_stats.stdout
+
+    bad_race_count = json.loads(rp.read_text(encoding="utf-8"))
+    bad_race_count["race_analysis"]["requests"] += 1
+    rp_race_count = tmp_path / "t-race-request-count.json"
+    rp_race_count.write_text(json.dumps(bad_race_count), encoding="utf-8")
+    r_race_count = _verify(rp_race_count, pinned)
+    assert r_race_count.returncode == 1, r_race_count.stdout + r_race_count.stderr
+    assert "document digest" in r_race_count.stdout
+
 
 def test_signature_scope_is_explicit(tmp_path):
     """The scope-pinning test the independent audit asked for: WHAT does
@@ -339,6 +360,8 @@ def test_signature_scope_is_explicit(tmp_path):
     findings = [{"id": "F1", "type": "xss", "severity": "high",
                  "url": "http://t/", "evidence": "reflected"}]
     report = _report(findings)
+    report["stats"] = {"requests": 123, "verified": 8, "duration": 1.0}
+    report["race_analysis"]["requests"] = 25
     report["audit"] = audit_block(report)
     audit = report["audit"]
 
@@ -349,12 +372,20 @@ def test_signature_scope_is_explicit(tmp_path):
 
     # (b) the audit section itself and declared volatile fields are OUT
     #     of the digest (determinism — same content, same digest)
-    vol = dict(report)
-    vol["stats"] = {"requests": 12345, "wall": 99.5}   # volatile
+    vol = json.loads(json.dumps(report))
+    vol["stats"]["duration"] = 99.5   # volatile timing field
     assert document_digest(vol) == document_digest(report)
 
-    # (c) a volatile-field change after signing still verifies (declared
-    #     scope — timing data is not integrity-bearing)
+    # Aggregate counters are NOT volatile: both top-level stats and the
+    # race-analysis request count remain inside the document digest.
+    counted = json.loads(json.dumps(report))
+    counted["stats"]["requests"] += 1
+    assert document_digest(counted) != document_digest(report)
+    race_counted = json.loads(json.dumps(report))
+    race_counted["race_analysis"]["requests"] += 1
+    assert document_digest(race_counted) != document_digest(report)
+
+    # (c) a timing-only change after signing still verifies (declared scope)
     rp = tmp_path / "vol.json"
     pubkey = base64.b64decode(audit["public_key_b64"])
     rp.write_text(json.dumps(vol), encoding="utf-8")
