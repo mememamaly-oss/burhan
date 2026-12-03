@@ -96,8 +96,10 @@ header_canonical ‖ 0x00 ‖ document_digest`, where:
 - `document_digest` = SHA-256 over the canonical JSON of the **whole
   report document** — with exactly two exclusions: the report's own
   `audit` section (a signature cannot cover itself) and the declared
-  volatile set (timings/notes/stats — the same determinism contract as
-  the findings root).
+  document-volatile set (timing fields and free-form notes). Unlike
+  the findings Merkle normalization, the document digest does NOT drop
+  the `stats` container or `requests` count fields: aggregate counters remain
+  integrity-protected.
 
 Consequence, pinned by tests: **every non-volatile section of the
 report rides the signature**. `race_analysis` and `symbolic_analysis`
