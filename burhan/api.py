@@ -63,7 +63,7 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
         _ok, _reason, _entry_id = authorize(
             target,
             registry_path=os.environ.get("BURHAN_AUTHORIZED_TARGETS") or _AT_REG)
-    except SystemExit:
+    except SystemExit:  # intentional swallow — the CLI gate's LOUD exit converts to a structured fail-closed refusal below (an HTTP worker must answer the client, not die silently)
         # authorize() fails LOUD via load_registry (missing/corrupt registry →
         # banner + SystemExit(2), the CLI gate's own contract). An HTTP worker
         # thread must not die with the client hanging on an open connection:
