@@ -145,6 +145,11 @@ VOLATILE_KEYS = frozenset({
     "finished_at", "verified_at",
 })
 
+# For the whole-document signature, aggregate containers and counts are
+# integrity-bearing. Keep excluding them from the findings Merkle
+# normalization for compatibility, but include them in document_digest.
+DOCUMENT_VOLATILE_KEYS = VOLATILE_KEYS - frozenset({"stats", "requests"})
+
 AUDIT_RECIPE = (
     "INDEPENDENT VERIFICATION RECIPE (open tools only, no code access):\n"
     "1) For each verified finding record in report.findings, compute "
@@ -161,12 +166,12 @@ AUDIT_RECIPE = (
 )
 
 
-def _strip_volatile(obj):
+def _strip_volatile(obj, volatile_keys=VOLATILE_KEYS):
     if isinstance(obj, dict):
-        return {k: _strip_volatile(v) for k, v in obj.items()
-                if k not in VOLATILE_KEYS}
+        return {k: _strip_volatile(v, volatile_keys) for k, v in obj.items()
+                if k not in volatile_keys}
     if isinstance(obj, (list, tuple)):
-        return [_strip_volatile(x) for x in obj]
+        return [_strip_volatile(x, volatile_keys) for x in obj]
     return obj
 
 
@@ -206,7 +211,9 @@ def document_digest(report: dict) -> str:
     with exactly two exclusions: (1) the report's own ``audit`` section
     (a signature cannot cover itself), and (2) the DECLARED volatile set
     (VOLATILE_KEYS — timings/notes/stats: stripped recursively, the same
-    determinism contract as the findings Merkle root). The digest is
+    determinism contract as the findings Merkle root). Aggregate counters
+    such as stats and requests are NOT volatile for this digest and
+    remain protected. The digest is
     therefore stable for the same content across re-serializations, and
     any tampering of non-volatile content anywhere in the document
     changes it — which is exactly what the v3 signature pins."""
@@ -226,8 +233,8 @@ def document_digest(report: dict) -> str:
         return obj
 
     return hashlib.sha256(
-        json.dumps(_strip_volatile(_canon(doc)), sort_keys=True,
-                   separators=(",", ":"), ensure_ascii=False)
+        json.dumps(_strip_volatile(_canon(doc), DOCUMENT_VOLATILE_KEYS),
+                   sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         .encode("utf-8")).hexdigest()
 
 
