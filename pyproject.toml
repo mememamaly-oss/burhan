@@ -15,12 +15,17 @@ requires-python = ">=3.12"
 # D6 (2026-12-03): the license metadata was "MIT" while the AUTHORITATIVE
 # legal file (LICENSE, at the repo root) is the PolyForm Shield License
 # 1.0.0 — a metadata/legal conflict. The legal file governs; the metadata
-# now states the same SPDX identifier package.json already carries
-# ("PolyForm-Shield-1.0.0"). The legal license itself is UNCHANGED — no
-# permissions granted or removed; only the stale metadata label was wrong.
+# now names the same license. NOTE (2026-12-03, Docker-CI fix): the SPDX
+# license list does NOT carry PolyForm Shield (spdx.org/licenses 404s for
+# it — verified live), so the bare identifier "PolyForm-Shield-1.0.0" is
+# REJECTED by PEP 639 / setuptools>=77's SPDX validation and breaks the
+# package build. The correct SPDX expression form for a license outside
+# the SPDX list is the LicenseRef- prefix — valid PEP 639, builds cleanly.
+# The legal license itself is UNCHANGED — no permissions granted or
+# removed; only the stale metadata label was wrong.
 # tests/test_license_metadata_consistency.py keeps every metadata field in
 # agreement with the LICENSE file from now on.
-license = "PolyForm-Shield-1.0.0"
+license = "LicenseRef-PolyForm-Shield-1.0.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Burhan project" }]
 keywords = ["security", "dast", "scanner", "web", "vulnerability"]

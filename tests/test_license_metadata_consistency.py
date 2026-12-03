@@ -31,6 +31,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The single source of truth: the LEGAL file. Everything else must agree.
 EXPECTED_SPDX = "PolyForm-Shield-1.0.0"
 EXPECTED_LEGAL_NAME = "PolyForm Shield License 1.0.0"
+# PEP 639 / setuptools>=77 validates `license` as an SPDX EXPRESSION, and the
+# SPDX license list does NOT carry PolyForm Shield (spdx.org/licenses 404s for
+# the identifier — verified live 2026-12-03). The correct expression form for
+# a license outside the SPDX list is the LicenseRef- prefix, so pyproject.toml
+# carries the reference form while package.json carries the bare name (npm
+# does not validate SPDX). Both name the SAME legal file.
+EXPECTED_PYPROJECT = "LicenseRef-PolyForm-Shield-1.0.0"
 
 
 def _license_text() -> str:
@@ -69,7 +76,11 @@ def test_license_file_is_the_authoritative_polyform_shield():
 
 def test_pyproject_license_metadata_matches_the_license_file():
     meta = _pyproject()["project"]
-    assert meta.get("license") == EXPECTED_SPDX, (
+    # the LicenseRef- form (PEP 639) — see EXPECTED_PYPROJECT: the SPDX list
+    # does not carry PolyForm Shield, and the bare identifier is REJECTED by
+    # setuptools>=77's SPDX validation (verified live: the package build
+    # fails with a configuration error on `project.license`).
+    assert meta.get("license") == EXPECTED_PYPROJECT, (
         "pyproject.toml license metadata drifted from the LICENSE file "
         "(legal=%r, metadata=%r)" % (EXPECTED_LEGAL_NAME,
                                      meta.get("license")))
