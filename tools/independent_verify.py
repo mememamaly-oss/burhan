@@ -64,6 +64,11 @@ VOLATILE_KEYS = frozenset({
     "finished_at", "verified_at",
 })
 
+# Keep report-level aggregate counters integrity-protected in the v3
+# document digest; the findings Merkle normalization retains its legacy
+# volatile-key set for compatibility.
+DOCUMENT_VOLATILE_KEYS = VOLATILE_KEYS - frozenset({"stats", "requests"})
+
 EMPTY_ROOT_HEX = ("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca"
                   "495991b7852b855")
 
@@ -87,12 +92,12 @@ def canonical_json(obj) -> str:
                       ensure_ascii=False)
 
 
-def strip_volatile(obj):
+def strip_volatile(obj, volatile_keys=VOLATILE_KEYS):
     if isinstance(obj, dict):
-        return {k: strip_volatile(v) for k, v in obj.items()
-                if k not in VOLATILE_KEYS}
+        return {k: strip_volatile(v, volatile_keys) for k, v in obj.items()
+                if k not in volatile_keys}
     if isinstance(obj, (list, tuple)):
-        return [strip_volatile(x) for x in obj]
+        return [strip_volatile(x, volatile_keys) for x in obj]
     return obj
 
 
@@ -411,8 +416,9 @@ def _document_digest(report: dict) -> str:
             return obj.hex()
         return obj
 
-    return hashlib.sha256(canonical_json(strip_volatile(_canon(doc)))
-                          .encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        canonical_json(strip_volatile(_canon(doc), DOCUMENT_VOLATILE_KEYS))
+        .encode("utf-8")).hexdigest()
 
 
 def derive_audit_public_key(seed) -> bytes:
