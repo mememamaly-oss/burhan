@@ -15,11 +15,17 @@ Endpoints:
 Security posture (a scanner's control plane must not become the vulnerability):
   - Binds 127.0.0.1 by default.
   - Binding a non-loopback host REQUIRES --token; requests must carry X-Auth-Token.
+  - D11 (2026-12-03): every POST /api/scans target passes the SAME
+    authorized-targets registry gate the CLI scan command enforces
+    (`require_authorized`/`authorize`) BEFORE any scan-side network
+    activity — no OAST arming, no DNS lookup, no connection, no probe,
+    no redirect. An unauthorized target gets a 403 structured refusal
+    and ZERO scan requests; a missing/corrupt registry fails CLOSED.
   - The scan target is still enforced by the Scope engine (private-space blocked
     unless explicitly allowed per scan request).
 """
 from __future__ import annotations
-import json, threading, time
+import json, os, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
@@ -38,7 +44,37 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
                 timeout: float = 12.0, seed: str | None = None, strategy_path: str | None = None) -> dict:
     """Create the scanner, register its run_id, and execute in a daemon thread.
     Phase 52: channel-aware OAST arming — local listener for lab targets, PUBLIC
-    webhook channel for remote targets (auto policy, honest None on outage)."""
+    webhook channel for remote targets (auto policy, honest None on outage).
+
+    D11 (2026-12-03): the unified authorized-targets gate. The REST API is a
+    live-scan entry point exactly like the CLI scan command and the SaaS
+    engine spawn (engine.ts spawns the CLI, which runs this same gate via
+    require_authorized → authorize). The registry is the ONLY source of
+    truth for what may be scanned live, and it decides BEFORE any
+    scan-side network activity — no OAST arming (make_oast arms a PUBLIC
+    webhook channel for remote hosts), no scanner construction, no DNS
+    lookup, no connection, no probe, no redirect. An unauthorized target
+    is refused with ZERO scan requests; REST and CLI share one policy."""
+    # THE GATE — first statement, before make_oast/BurhanScanner: the objects
+    # below it are the scan layer that would touch the network, and they must
+    # never come into existence for a target the registry refuses.
+    from .authorized_targets import (DEFAULT_REGISTRY as _AT_REG, authorize)
+    try:
+        _ok, _reason, _entry_id = authorize(
+            target,
+            registry_path=os.environ.get("BURHAN_AUTHORIZED_TARGETS") or _AT_REG)
+    except SystemExit:
+        # authorize() fails LOUD via load_registry (missing/corrupt registry →
+        # banner + SystemExit(2), the CLI gate's own contract). An HTTP worker
+        # thread must not die with the client hanging on an open connection:
+        # convert to a structured refusal — still fail-closed (no scan,
+        # zero requests). The banner itself already went to stdout+stderr.
+        return {"error": "target refused: the authorized-targets registry is "
+                         "missing or corrupt (fail-closed)",
+                "refused": True}
+    if not _ok:
+        return {"error": "target refused by the authorized-targets gate: " + _reason,
+                "refused": True}
     from .core import is_private_ip
     from urllib.parse import urlparse
     from .oast import make_oast
@@ -293,6 +329,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                               allow_private=bool(body.get("allow_private", False)),
                               timeout=float(body.get("timeout", 12.0)),
                               seed=body.get("seed"))
+            # D11: a registry refusal is an AUTHORIZATION failure — 403, not
+            # 202 (accepted-for-scanning) and not 503 (overload semantics).
+            if res.get("refused"):
+                return self._json(res, 403)
             return self._json(res, 202 if "run_id" in res else 503)
         return self._json({"error": "not found"}, 404)
 
