@@ -13,16 +13,16 @@ the transparency-log layer.
   stats — stripped recursively, so one seed always yields the same
   root). Changing any finding changes the root.
 - The **Ed25519 signature** covers
-  `SHA256(run_id || 0x00 || merkle_root || 0x00 || findings_count || 0x00 || header)`
+  `SHA256(run_id || 0x00 || merkle_root || 0x00 || findings_count || 0x00 || header || 0x00 || document_digest)`
   and is made with the project's **report-signing key** — a SECRET
   provisioned out-of-band (`BURHAN_REPORT_SIGNING_KEY_HEX`), **never**
   derived from the run seed. KEY SEPARATION (PR #147): the pre-fix
   scheme derived the keypair from the run seed embedded in the report —
   since the seed is public, any report holder could re-derive the
   private key, tamper and re-sign; that scheme is now rejected as
-  *legacy* (forgeable). The signature binds the findings, the count and
-  the run identity under a key only the operator holds: integrity AND
-  authenticity — provided you verify under the pinned public key
+  *legacy* (forgeable). The document digest additionally binds the full
+  report, including non-volatile sections and aggregate counters. The
+  signature is authenticity-bearing only when verified under the pinned public key
   (below), never a key carried by the report itself.
 - The **transparency log** (`transparency-log/log.jsonl`) adds the
   project-level layer: entries signed with the project's pinned key and
@@ -80,8 +80,10 @@ For a report `R` with findings list `F`:
    when a level has an odd count, duplicate its last hash once. The root
    must equal `R.audit.merkle_root` (empty set root is `SHA256(b"")`).
 3. **Document digest (v3)**: take the report WITHOUT its `audit`
-   section, recursively delete the volatile keys (step 1's list), also
-   recursively map any bytes value to its hex form, serialize canonically
+   section. Recursively delete only the timing/free-form-note keys from
+   step 1; do NOT delete the `stats` container or `requests` count fields.
+   Those aggregate counts remain inside the signed document digest.
+   Recursively map any bytes value to its hex form, serialize canonically
    (sorted keys, compact separators, UTF-8), and hash:
    `document_digest = SHA256(utf8(canonical(R)))`. The result must equal
    `R.audit.document_digest` — this is what makes the signature cover the
