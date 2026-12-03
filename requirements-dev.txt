@@ -21,3 +21,8 @@ psutil>=7.2.2
 # invariants (merkle agreement, risk-score monotonicity, version-string
 # contracts, OCSF export laws). Test-only — the engine never imports it.
 hypothesis>=6.100
+# D6/D7 (2026-12-03): PyYAML — test-only dependency for
+# tests/test_license_metadata_consistency.py (parses .github/dependabot.yml
+# so a silently-broken Dependabot config turns CI red instead of silently
+# stopping updates). The engine itself never imports it.
+PyYAML>=6.0
