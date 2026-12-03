@@ -12,7 +12,15 @@ version = "5.3.0"
 description = "Deterministic DAST web scanner with signed, independently verifiable findings (Ed25519 + Merkle proofs) and OWASP Top 10 / CWE / PCI DSS mappings"
 readme = "README.md"
 requires-python = ">=3.12"
-license = "MIT"
+# D6 (2026-12-03): the license metadata was "MIT" while the AUTHORITATIVE
+# legal file (LICENSE, at the repo root) is the PolyForm Shield License
+# 1.0.0 — a metadata/legal conflict. The legal file governs; the metadata
+# now states the same SPDX identifier package.json already carries
+# ("PolyForm-Shield-1.0.0"). The legal license itself is UNCHANGED — no
+# permissions granted or removed; only the stale metadata label was wrong.
+# tests/test_license_metadata_consistency.py keeps every metadata field in
+# agreement with the LICENSE file from now on.
+license = "PolyForm-Shield-1.0.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Burhan project" }]
 keywords = ["security", "dast", "scanner", "web", "vulnerability"]
