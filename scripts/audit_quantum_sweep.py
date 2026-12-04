@@ -882,18 +882,30 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 if not f.startswith(("tests/", "fixtures/"))]
     fmap = {f[:-3].replace("/", "."): f for f in non_test}
 
-    def _calls_of(node) -> set[str]:
+    def _bare_calls(stream) -> set[str]:
         """BARE-NAME call targets only (round-24, the _refs_of lesson
         applied to the call side): `client.close()` is a call on an
         OBJECT — the attr name alone must never route a same-file `def
         close()`. Attribute calls route only through the module-alias
         attr_calls mechanism (a resolved module/class base) — never by
         name collision."""
-        c = set()
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
-                c.add(sub.func.id)
-        return c
+        return {n.func.id for n in stream
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+    def _attr_calls(stream) -> set[tuple[str, str]]:
+        """Round-26: the ALIAS attr calls of ONE execution stream —
+        `alias.member()` with a bare-Name base, bound to the def whose
+        stream it is (per-def / per-method / the merged stream of a
+        class's public methods), resolved later against THAT file's
+        mod_alias/from_imports tables. Never collected file-globally
+        again (the round-26 audit catch): an attr call made inside an
+        UNROUTED def or a DORMANT nested def used to leak into a
+        file-global set consulted for EVERY routed def — wiring
+        cross-file targets as if a connected function had made it."""
+        return {(n.func.value.id, n.func.attr) for n in stream
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name)}
 
     def _own_scope_nodes(body_nodes):
         """Round-25 (the scope-isolation fix): yield the nodes of a
@@ -929,6 +941,109 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 continue
             yield node
             yield from _own_scope_nodes(ast.iter_child_nodes(node))
+
+    def _calls_own_nodes(body_nodes):
+        """Round-26 (the call-side scope isolation): the statement
+        stream of a scope's DIRECT EXECUTION. Unlike
+        _own_scope_nodes (the round-25 BINDING traversal, which never
+        enters a nested class body) this is the EXECUTION traversal:
+          - a nested def/async-def statement runs HERE (its decorators,
+          default values, annotations, returns evaluate in THIS scope
+          and are walked) but its BODY does not — the body runs only
+          when the nested def is invoked, a separate routing question
+          (_exec_nodes answers it with the liveness rule);
+          - a nested CLASS statement EXECUTES its body while this scope
+          runs (class-creation time), so the class body IS entered —
+          its plain statements run here; the METHODS inside it are
+          again def statements (header only); a class-creation call is
+          real execution, and the repo's 154 class-body-level calls
+          (e.g. `field(...)`, `deque(...)`) ride this edge;
+          - if/try/for/while/with bodies create NO scope — followed;
+          - lambda bodies run in this scope — followed.
+        (Governed by the round-26 audit: ast.walk() entered nested def
+        bodies, leaking a dormant nested def's calls into the enclosing
+        def's call set.)"""
+        for node in body_nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield node
+                for d in node.decorator_list:
+                    yield from _calls_own_nodes([d])
+                a = node.args
+                for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                    if arg.annotation:
+                        yield from _calls_own_nodes([arg.annotation])
+                if a.vararg and a.vararg.annotation:
+                    yield from _calls_own_nodes([a.vararg.annotation])
+                if a.kwarg and a.kwarg.annotation:
+                    yield from _calls_own_nodes([a.kwarg.annotation])
+                for d in a.defaults:
+                    yield from _calls_own_nodes([d])
+                for d in a.kw_defaults:
+                    if d:
+                        yield from _calls_own_nodes([d])
+                if node.returns:
+                    yield from _calls_own_nodes([node.returns])
+                continue
+            if isinstance(node, ast.ClassDef):
+                yield node
+                for d in node.decorator_list:
+                    yield from _calls_own_nodes([d])
+                for b in node.bases:
+                    yield from _calls_own_nodes([b])
+                for kw in node.keywords:
+                    yield from _calls_own_nodes([kw.value])
+                yield from _calls_own_nodes(node.body)
+                continue
+            yield node
+            yield from _calls_own_nodes(ast.iter_child_nodes(node))
+
+    def _exec_nodes(fn_node) -> list:
+        """Round-26: a def's full EXECUTION surface — the nodes whose
+        execution belongs to `fn_node`:
+          1. its header (decorators / default values / annotations /
+             returns — they evaluate where the def statement executes;
+             ast.walk(fn_node) always counted them and they stay);
+          2. its DIRECT body stream (_calls_own_nodes: nested def
+             headers, nested class bodies, if/try/loops, lambdas —
+             but never nested def BODIES);
+          3. the bodies of USED nested defs — the liveness rule: a
+             nested def CALLED in this surface (`nested()`) or loaded
+             as a VALUE (an executor job: executor.submit(_run_range,
+             ...); a signal handler: signal.signal(SIGINT, _monitor); a
+             callback-table entry: handlers = [_monitor]) is dispatched
+             at runtime, so its body IS this def's execution surface
+             (the real repo shapes: burhan/race/engine.py's _run_range
+             → send_one, burhan/browser.py's _monitor →
+             kill_all_drivers). Liveness is transitive — a used nested
+             def's own used nested defs join too (handled recursively).
+          A nested def used NOWHERE in the surface (nor inside any used
+          nested def) is DORMANT: its body's calls are not this def's
+          calls and must never wire the callee (the round-26 governing
+          example: a never-invoked `dormant_function()` whose inner
+          `cleanup_helper()` call must not route `def cleanup_helper`).
+          Methods of a nested class stay out: they are dispatch targets
+          of the created object, not direct execution of this scope
+          (the repo's 3 such call sites are private helpers of visitor
+          classes — never flagged — and unproven, the conservative
+          direction for an audit gate)."""
+        direct = list(_calls_own_nodes([fn_node])) \
+            + list(_calls_own_nodes(fn_node.body))
+        nested: dict[str, ast.AST] = {}
+        for sub in ast.walk(fn_node):
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and sub is not fn_node:
+                nested[sub.name] = sub  # last binding wins
+        if not nested:
+            return direct
+        used = {n.func.id for n in direct
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        used |= {n.id for n in direct
+                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        out = direct
+        for nm, nd in nested.items():
+            if nm in used:
+                out += _exec_nodes(nd)
+        return out
 
     def _import_tables(body_nodes, f):
         """Round-24 + round-25 (the _refs_of over-breadth fix + the
@@ -1259,6 +1374,11 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         # resolution needs the module-level binding map (last-wins).
         module_refs, module_bindings = _module_scope(tree, f)
         defs: dict[str, set[str]] = {}
+        # defs_attr (round-26): each def's OWN alias-attr-call edges —
+        # bound to the def that makes them, never a file-global set (an
+        # attr call in an UNROUTED def must not wire a connected
+        # sibling's targets).
+        defs_attr: dict[str, set[tuple[str, str]]] = {}
         # refs: the PROVABLE value-reference surface parallel to defs
         # (round-24): a routed def routes the defs it provably references
         # AS A VALUE (handler/callback registration), scope-resolved —
@@ -1270,7 +1390,13 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         # but are never FLAGGED: flagging is the public-API question only.
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                defs[node.name] = _calls_of(node)
+                # round-26: the scope-isolated execution stream, computed
+                # ONCE per def — bare calls and attr calls ride the same
+                # stream (nested def/class boundaries respected; USED
+                # nested defs' bodies included per the liveness rule).
+                stream = _exec_nodes(node)
+                defs[node.name] = _bare_calls(stream)
+                defs_attr[node.name] = _attr_calls(stream)
                 refs[node.name] = _def_value_refs(node, f, module_bindings)
             elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
                 # v1.1 (calibration lesson): classes are routing nodes —
@@ -1281,16 +1407,37 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 # defs so the reachability is per-method, not per-file.
                 merged = set()
                 merged_refs = set()
+                merged_attr = set()
                 for m in node.body:
-                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                            and not m.name.startswith("_"):
-                        defs[f"{node.name}.{m.name}"] = _calls_of(m)
+                    if not isinstance(m, (ast.FunctionDef,
+                                          ast.AsyncFunctionDef)):
+                        continue
+                    # round-26 (the class-merge extension): EVERY method —
+                    # public AND private — is a routing node of its class.
+                    # A private method's execution is the class's
+                    # execution: public methods reach it via self._x(),
+                    # an attr call on an ordinary object that name-based
+                    # resolution can never route, so the class merge is
+                    # the provable surface (the real repo shapes:
+                    # WeakRandomPhase._family_chain → jrand.*,
+                    # BurhanScanner._run_race_battery → race_pkg.register,
+                    # BrowserEngine._ensure → register_driver). Private
+                    # methods stay UNFLAGGED (the flag stage excludes
+                    # "_"-prefixed and "."-containing names) — the class
+                    # routes them, the sweep never flags them.
+                    m_stream = _exec_nodes(m)
+                    merged |= _bare_calls(m_stream)
+                    merged_attr |= _attr_calls(m_stream)
+                    if not m.name.startswith("_"):
+                        defs[f"{node.name}.{m.name}"] = _bare_calls(m_stream)
+                        defs_attr[f"{node.name}.{m.name}"] = \
+                            _attr_calls(m_stream)
                         refs[f"{node.name}.{m.name}"] = _def_value_refs(
                             m, f, module_bindings)
-                        merged |= _calls_of(m)
                         merged_refs |= refs[f"{node.name}.{m.name}"]
                 defs[node.name] = merged
                 refs[node.name] = merged_refs
+                defs_attr[node.name] = merged_attr
         from_imports: dict[str, str] = {}
         mod_alias: dict[str, str] = {}
         for node in ast.walk(tree):
@@ -1317,7 +1464,7 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                     # (round-24 package-init fallback: `from . import race
                     # as race_pkg` must resolve to burhan/race/__init__.py
                     # so the real `race_pkg.register(...)` attr-call wiring
-                    # is visible to mod_alias/attr_calls)
+                    # is visible to mod_alias/defs_attr)
                     pkg_dir = f.rsplit("/", 1)[0]
                     for a in node.names:
                         p = _posix(os.path.join(pkg_dir, a.name + ".py"))
@@ -1333,21 +1480,24 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                     p = a.name.replace(".", "/") + ".py"
                     if os.path.exists(os.path.join(ROOT, p)):
                         mod_alias[a.asname or a.name.split(".")[0]] = p
-        allcalls = set()
-        for c in defs.values():
-            allcalls |= c
-        attr_calls = {(n.func.value.id, n.func.attr)
-                      for n in ast.walk(tree)
-                      if isinstance(n, ast.Call)
-                      and isinstance(n.func, ast.Attribute)
-                      and isinstance(n.func.value, ast.Name)}
+        # round-26: the module scope's OWN execution stream — module
+        # statements, top-level def/class HEADERS (they evaluate at
+        # import), and top-level CLASS BODIES (a class statement runs
+        # its body at import: the repo's 154 class-body-level calls
+        # stay discoverable) — with NO def body entered, so no
+        # subtraction trick is needed anymore (the old
+        # `_calls_of(tree) - allcalls` walked every def body and
+        # subtracted the per-def sets; with scope isolation the walk
+        # never enters them, and a nested def's calls can no longer
+        # fall through into module scope).
+        module_stream = list(_calls_own_nodes(tree.body))
         info[f] = {"defs": defs,
+                   "defs_attr": defs_attr,
                    "refs": refs,
-                   "module_calls": _calls_of(tree) - allcalls,
+                   "module_calls": _bare_calls(module_stream),
                    "module_refs": module_refs,
                    "from_imports": from_imports,
-                   "mod_alias": mod_alias,
-                   "attr_calls": attr_calls}
+                   "mod_alias": mod_alias}
 
     # ---- 3. reachability from entry files
     routed: set[tuple[str, str]] = set()
@@ -1409,13 +1559,18 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                         and (tf, orig) not in routed:
                     routed.add((tf, orig))
                     changed = True
-            for (alias, attr) in di["attr_calls"]:
-                # resolve BOTH module aliases (import burhan.vault) and
-                # from-imported names (from burhan.vault import Vault) —
-                # Vault.init(...) in cli.main is a from-imported CLASS.
-                # Using a from-imported class at all (even only via
-                # classmethods) routes the CLASS, whose merged method calls
-                # then route like any def.
+            # round-26: attr calls are PER-DEF (defs_attr) — the routed
+            # def's OWN alias attr-call edges only. (The audit catch: the
+            # old file-global attr_calls set made an attr call inside an
+            # UNROUTED def or a DORMANT nested def wire targets as if
+            # THIS routed def had made it.)
+            # resolve BOTH module aliases (import burhan.vault) and
+            # from-imported names (from burhan.vault import Vault) —
+            # Vault.init(...) in cli.main is a from-imported CLASS.
+            # Using a from-imported class at all (even only via
+            # classmethods) routes the CLASS, whose merged method calls
+            # then route like any def.
+            for (alias, attr) in di["defs_attr"].get(d, ()):
                 src_f = di["mod_alias"].get(alias)
                 if src_f is None and alias in di["from_imports"]:
                     src_f = di["from_imports"][alias][0]
