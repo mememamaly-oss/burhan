@@ -261,6 +261,47 @@ def test_refusal_is_http_403_over_the_wire(spies, signed_letter_registry):
     assert spies["scanner"].built == 0     # zero scanners over the wire too
 
 
+# --------------------------------- (2b) the exact refusal boundary, honestly
+def test_gate_classification_dns_is_not_scan_activity(spies,
+                                                       signed_letter_registry,
+                                                       monkeypatch):
+    """Round-23 honesty fix: the refusal boundary is the SCAN LAYER, not
+    the gate's own classification traffic. authorize() resolves a
+    HOSTNAME target via socket.getaddrinfo (inside
+    _is_loopback_or_private) BEFORE refusing it — so the earlier "no
+    DNS lookup" phrasing was NOT provable. What IS provable — pinned
+    here — is: even while the gate classifies a hostname via DNS, a
+    refused target still gets NO scanner, NO OAST channel, and ZERO
+    scan requests (the gate's classification is the gate's own
+    traffic, never scan traffic)."""
+    calls = {"n": 0}
+    patched_gai = socket.getaddrinfo   # the fixture's deterministic resolver
+
+    def _counting_gai(host, *a, **k):
+        calls["n"] += 1
+        return patched_gai(host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _counting_gai)
+
+    store = _FakeStore()
+    # a HOSTNAME (not an IP literal) forces the classifier through DNS
+    res = api.launch_scan(store, "https://forbidden.example.com/")
+    assert res.get("refused") is True
+    assert "run_id" not in res
+    # the gate DID classify via a lookup — the corrected claim's premise
+    # (DNS may happen INSIDE the gate; the old "no DNS" wording was wrong)
+    assert calls["n"] >= 1, (
+        "hostname classification was expected to hit getaddrinfo — "
+        "if this fails, _is_loopback_or_private changed and this "
+        "test's premise needs re-checking")
+    # ...and STILL the scan layer never came into existence:
+    assert spies["scanner"].built == 0     # no scanner → ZERO scan requests
+    assert spies["oast"].calls == 0        # no OAST channel armed
+    assert spies["fetches"]["count"] == 0  # no fetch of any kind
+    assert api._SCANS == {}                # no scan entry registered
+    assert store.saved == []               # nothing persisted
+
+
 # ------------------------------------------------- (3) loopback/private policy
 def test_loopback_private_metadata_follow_registry_policy(spies, monkeypatch,
                                                           tmp_path):
