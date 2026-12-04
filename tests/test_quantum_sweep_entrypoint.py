@@ -138,6 +138,84 @@ def test_entrypoint_detector_catches_the_real_bug_shape(tmp_path):
     assert "run" not in flagged                  # routed def, not test-ref'd
 
 
+def test_entrypoint_detector_routes_http_handler_registration(tmp_path):
+    """Round-23 (the PR-149 CI catch): the HTTP-handler registration shape.
+
+    A routed def hands a handler CLASS to a framework as a VALUE —
+    `ThreadingHTTPServer((host, port), ApiHandler)` — and the framework
+    (not the code) invokes do_POST → launch_scan at request time. A
+    call-graph-only routing model flagged exactly that shape on the real
+    tree (ApiHandler + launch_scan in burhan/api.py, the two engine CI
+    failures): no call edge exists from run_server to ApiHandler, and
+    none from anywhere to launch_scan.
+
+    RED (before the v1.2 edge): ApiHandler AND launch_scan flagged.
+    BLUE (after): a VALUE reference (a bare Name load of a same-file def
+    or a from-imported symbol) inside a ROUTED def routes the referenced
+    def — handler/callback registration IS scheduling surface.
+
+    Sharpness stays: dead_function is test-referenced but referenced
+    NOWHERE in production (not as a call, not as a value) — it must
+    STILL be flagged, and the round-12 bug shape must still be caught.
+    """
+    build_mini_tree(tmp_path)
+    # the real CI-failure shape, miniaturized: cli (entry) → run_server →
+    # HTTPServer(..., ApiHandler) [VALUE registration] → do_POST → launch_scan
+    (tmp_path / "burhan/webapi.py").write_text(textwrap.dedent("""
+        def launch_scan(store, target):
+            return {}
+
+        class ApiHandler:
+            def do_POST(self):
+                return launch_scan(None, "t")
+
+        def run_server(host, port):
+            from http.server import ThreadingHTTPServer
+            srv = ThreadingHTTPServer((host, port), ApiHandler)
+            return srv
+
+        def dead_function():
+            return None
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.webapi import run_server
+
+        def main():
+            return run_server("127.0.0.1", 8022)
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    # tests reference all three names — the flag condition is identical
+    # for routed-vs-value-wired-vs-dead, so the verdicts below are ONLY
+    # about the routing model, never about test referencing.
+    (tmp_path / "tests/test_webapi.py").write_text(
+        "from burhan.webapi import ApiHandler, launch_scan, dead_function\n",
+        encoding="utf-8")
+    import scripts.audit_quantum_sweep as aqs
+    orig_root = aqs.ROOT
+    aqs.ROOT = str(tmp_path)
+    try:
+        hits, info = entrypoint_wiring_report(list_py(tmp_path))
+    finally:
+        aqs.ROOT = orig_root
+    flagged = {h.code for h in hits}
+    # the round-12 bug shape is still caught (detector never weakens)
+    assert "run_monitor_cycle" in flagged
+    # the HTTP registration shape is now routed (the CI failure is fixed)
+    assert "ApiHandler" not in flagged, (
+        "handler-class VALUE registration is unrouted — the exact "
+        "PR-149 engine CI failure (ThreadingHTTPServer((host, port), "
+        "ApiHandler) has no call edge)")
+    assert "launch_scan" not in flagged, (
+        "a method of a value-registered handler class must inherit the "
+        "class's routing (do_POST → launch_scan)")
+    # sharpness: test-referenced but production-unreferenced stays flagged
+    assert "dead_function" in flagged, (
+        "value-reference routing over-routed: a def referenced NOWHERE "
+        "in production must stay flagged")
+
+
 def test_entrypoint_detector_clean_on_wired_tree(tmp_path):
     """BLUE side: wire the scheduler to call the cycle -> zero flags."""
     build_mini_tree(tmp_path)

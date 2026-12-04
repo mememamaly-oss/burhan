@@ -671,7 +671,7 @@ def scan_py(path: str) -> list[Hit]:
 
 # ============================================================ TypeScript scans
 TS_CATCH_EMPTY = re.compile(
-    r"catch\s*(\([^)]*\))?\s*\{\s*(//[^\n]*)?\s*\}")
+    r"catch\s*\([^)]*\))?\s*\{\s*(//[^\n]*)?\s*\}")
 TS_CATCH_RET = re.compile(
     r"catch\s*(\([^)]*\))?\s*\{\s*return(?:;|\s)")
 
@@ -876,6 +876,24 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                     c.add(sub.func.attr)
         return c
 
+    def _refs_of(node) -> set[str]:
+        """VALUE references — every Name (and attribute) read in the
+        body, call-position or not. Round-23 (the PR-149 engine CI
+        catch): `ThreadingHTTPServer((host, port), ApiHandler)` hands the
+        handler CLASS to the framework as a VALUE; the framework, not
+        the code, invokes do_POST at request time, so a call-graph-only
+        model sees no edge and flagged ApiHandler/launch_scan as
+        ENTRYPOINT_UNREACHABLE. Handler/callback registration IS
+        scheduling surface: a Name load of a def (same file or
+        from-imported) inside a ROUTED def routes it."""
+        r = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name):
+                r.add(sub.id)
+            elif isinstance(sub, ast.Attribute):
+                r.add(sub.attr)
+        return r
+
     # ---- 2. per-file analysis (defs + calls + imports, cached once)
     info: dict[str, dict] = {}
     for f in non_test:
@@ -884,12 +902,16 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         except Exception:  # noqa: BLE001 — other classes report parse errors
             continue
         defs: dict[str, set[str]] = {}
+        # refs: the value-reference surface parallel to defs (round-23):
+        # routing must propagate through BOTH call edges and value edges.
+        refs: dict[str, set[str]] = {}
         # PRIVATE defs are routing NODES (a routed public def calls its
         # private helpers — they must propagate routing to what THEY call)
         # but are never FLAGGED: flagging is the public-API question only.
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defs[node.name] = _calls_of(node)
+                refs[node.name] = _refs_of(node)
             elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
                 # v1.1 (calibration lesson): classes are routing nodes —
                 # BurhanScanner.report() lazily imports and calls
@@ -898,12 +920,16 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 # call (merged), and its methods become separately routable
                 # defs so the reachability is per-method, not per-file.
                 merged = set()
+                merged_refs = set()
                 for m in node.body:
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                             and not m.name.startswith("_"):
                         defs[f"{node.name}.{m.name}"] = _calls_of(m)
+                        refs[f"{node.name}.{m.name}"] = _refs_of(m)
                         merged |= _calls_of(m)
+                        merged_refs |= _refs_of(m)
                 defs[node.name] = merged
+                refs[node.name] = merged_refs
         from_imports: dict[str, str] = {}
         mod_alias: dict[str, str] = {}
         for node in ast.walk(tree):
@@ -940,13 +966,18 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         allcalls = set()
         for c in defs.values():
             allcalls |= c
+        allrefs = set()
+        for r in refs.values():
+            allrefs |= r
         attr_calls = {(n.func.value.id, n.func.attr)
                       for n in ast.walk(tree)
                       if isinstance(n, ast.Call)
                       and isinstance(n.func, ast.Attribute)
                       and isinstance(n.func.value, ast.Name)}
         info[f] = {"defs": defs,
+                   "refs": refs,
                    "module_calls": _calls_of(tree) - allcalls,
+                   "module_refs": _refs_of(tree) - allrefs,
                    "from_imports": from_imports,
                    "mod_alias": mod_alias,
                    "attr_calls": attr_calls}
@@ -961,6 +992,15 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 routed.add((e, c))
             elif c in info[e]["from_imports"]:
                 tf, orig = info[e]["from_imports"][c]
+                routed.add((tf, orig))
+        # v1.2: module-level VALUE references of an entry file route the
+        # referenced def (e.g. `HANDLERS = [ApiHandler]` at module scope
+        # of an entry script hands the class to the runtime as a value).
+        for r in info[e]["module_refs"]:
+            if r in info[e]["defs"]:
+                routed.add((e, r))
+            elif r in info[e]["from_imports"]:
+                tf, orig = info[e]["from_imports"][r]
                 routed.add((tf, orig))
 
     changed = True
@@ -978,6 +1018,25 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                         changed = True
                 elif c in di["from_imports"]:
                     tgt, orig = di["from_imports"][c]
+                    if tgt in info and orig in info[tgt]["defs"] \
+                            and (tgt, orig) not in routed:
+                        routed.add((tgt, orig))
+                        changed = True
+            # v1.2 (round-23 / PR-149 CI catch): VALUE references route
+            # the referenced def — a bare Name load of a same-file def or a
+            # from-imported symbol inside a ROUTED def is a routing edge.
+            # `ThreadingHTTPServer((host, port), ApiHandler)` registers
+            # the handler CLASS as a value; the framework dispatches its
+            # do_POST → launch_scan at request time. Callback/handler
+            # registration is scheduling surface (over-routing accepted,
+            # same stance as the module-granular from-import rule v1).
+            for r in di["refs"].get(d, ()):
+                if r in di["defs"]:
+                    if (f, r) not in routed:
+                        routed.add((f, r))
+                        changed = True
+                elif r in di["from_imports"]:
+                    tgt, orig = di["from_imports"][r]
                     if tgt in info and orig in info[tgt]["defs"] \
                             and (tgt, orig) not in routed:
                         routed.add((tgt, orig))
