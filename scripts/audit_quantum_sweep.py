@@ -833,10 +833,26 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         `def main()` of a non-entry script (that false route hid the
         real bug in the first two detector drafts).
       - Edges: a routed def routes the defs it CALLS in the same file,
-        plus cross-file calls resolved through that file's actual import\n        statements at MODULE granularity (a from-import routes to the\n        module file, not the exact defining file — v1 accepted\n        over-routing; it can only under-flag across module boundaries,\n        and the ledger review is the backstop)
+        plus cross-file calls resolved through that file's actual import
         statements (from-import by name, module.attr through the module
         alias) — imports ANYWHERE in the file, because lazy imports
-        inside bodies are this codebase's documented pattern.
+        inside bodies are this codebase's documented pattern (module
+        granularity: a from-import routes to the module file, not the
+        exact defining file — v1's documented over-routing stance; it
+        can only under-flag across module boundaries, and the ledger
+        review is the backstop).
+      - VALUE references (v1.3, round-24 — the _refs_of over-breadth
+        fix): a routed def also routes the defs it provably references
+        AS A VALUE — handler/callback registration (`ThreadingHTTPServer(
+        (host, port), ApiHandler)`, `HANDLERS = [on_event]`). Provable =
+        scope-resolved: a bare Name load that the binding map resolves
+        to a same-file def or a repo-internal from-import. NOT routed,
+        ever: attribute names of ordinary objects (client.close() is
+        not a reference to a local def close()), locally-bound variable
+        names, external imports, and names whose module-level binding
+        is a variable (a def shadowed by a later from-import/assignment
+        — last binding wins). Unprovable name collisions are NOT facts:
+        the conservative direction is under-routing, never name-matching.
       - Flagged: a callable top-level FUNCTION in burhan/** (classes,
         enums, and exceptions are deliberately out of scope v1: tests
         consume them as type constructors and they are not "scheduling
@@ -867,32 +883,281 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
     fmap = {f[:-3].replace("/", "."): f for f in non_test}
 
     def _calls_of(node) -> set[str]:
+        """BARE-NAME call targets only (round-24, the _refs_of lesson
+        applied to the call side): `client.close()` is a call on an
+        OBJECT — the attr name alone must never route a same-file `def
+        close()`. Attribute calls route only through the module-alias
+        attr_calls mechanism (a resolved module/class base) — never by
+        name collision."""
         c = set()
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call):
-                if isinstance(sub.func, ast.Name):
-                    c.add(sub.func.id)
-                elif isinstance(sub.func, ast.Attribute):
-                    c.add(sub.func.attr)
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                c.add(sub.func.id)
         return c
 
-    def _refs_of(node) -> set[str]:
-        """VALUE references — every Name (and attribute) read in the
-        body, call-position or not. Round-23 (the PR-149 engine CI
-        catch): `ThreadingHTTPServer((host, port), ApiHandler)` hands the
-        handler CLASS to the framework as a VALUE; the framework, not
-        the code, invokes do_POST at request time, so a call-graph-only
-        model sees no edge and flagged ApiHandler/launch_scan as
-        ENTRYPOINT_UNREACHABLE. Handler/callback registration IS
-        scheduling surface: a Name load of a def (same file or
-        from-imported) inside a ROUTED def routes it."""
-        r = set()
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Name):
-                r.add(sub.id)
-            elif isinstance(sub, ast.Attribute):
-                r.add(sub.attr)
-        return r
+    def _import_tables(body_nodes, f):
+        """Round-24 (the _refs_of over-breadth fix): the import bindings a
+        statement list makes, resolved against the importing file's
+        package. Returns (from_map, mod_map):
+          from_map: local name -> (repo file, original symbol) for
+            REPO-INTERNAL from-imports (symbol + alias aware); (None, None)
+            for external ones — the binding exists but routes nowhere;
+          mod_map:  local alias -> repo module file for `import x` /
+            `from . import x` when the module is repo-internal.
+        Lazy imports INSIDE a def resolve ONLY within that def (a
+        def-level alias never shadows module scope for other defs)."""
+        from_map, mod_map = {}, {}
+        for node in ast.walk(ast.Module(body=list(body_nodes),
+                                       type_ignores=[])):
+            if isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if node.level and f.startswith("burhan/"):
+                    pkg = f.rsplit("/", 1)[0].replace("/", ".")
+                    mod_abs = (pkg + "." + mod).lstrip(".") if mod else pkg
+                else:
+                    mod_abs = mod
+                tgt = fmap.get(mod_abs) if mod_abs else None
+                if tgt:
+                    for a in node.names:
+                        from_map[a.asname or a.name] = (tgt, a.name)
+                elif node.level and not mod and f.startswith("burhan/"):
+                    # `from . import sibling` — sibling module OR PACKAGE in
+                    # the same package (round-24: `from . import race as
+                    # race_pkg` resolves to burhan/race/__init__.py — the
+                    # package-init fallback; without it the REAL wiring
+                    # `race_pkg.register(...)` in orchestrator was
+                    # invisible to the attr_calls resolution and the
+                    # genuinely-wired register looked unreachable)
+                    pkg_dir = f.rsplit("/", 1)[0]
+                    for a in node.names:
+                        p = _posix(os.path.join(pkg_dir, a.name + ".py"))
+                        if not os.path.exists(os.path.join(ROOT, p)):
+                            pinit = _posix(os.path.join(
+                                pkg_dir, a.name, "__init__.py"))
+                            if os.path.exists(os.path.join(ROOT, pinit)):
+                                p = pinit
+                        if os.path.exists(os.path.join(ROOT, p)):
+                            mod_map[a.asname or a.name] = p
+                else:
+                    for a in node.names:
+                        from_map[a.asname or a.name] = (None, None)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    p = a.name.replace(".", "/") + ".py"
+                    if os.path.exists(os.path.join(ROOT, p)):
+                        mod_map[a.asname or a.name.split(".")[0]] = _posix(p)
+        return from_map, mod_map
+
+    def _module_scope(tree, f):
+        """Round-24: the module scope, walked in SOURCE ORDER.
+
+        Returns (value_refs, bindings):
+          value_refs — the PROVABLE value references made at module level
+            (def/class BODIES execute at call time and are resolved per-def
+            in _def_value_refs; their decorators, defaults, and bases
+            evaluate HERE and are walked), as (target file or None, name)
+            pairs: (None, name) routes the same-file def; (file, name)
+            routes the from-imported original.
+          bindings — the module-level binding map, LAST-WINS by source
+            order (Python's own semantics: a def shadowed by a later
+            from-import, or by an assignment, is GONE for every later
+            load):
+              ("def", None, name)    a def/class statement
+              ("var", None, None)    an assignment — a VARIABLE, never a
+                                     def reference
+              ("import", tgt, orig)  a repo-internal from-import
+              ("import", None, None) an external from-import (binds,
+                                     routes nowhere)
+              ("modimport", tgt, N)  a repo-internal module alias
+        """
+        bindings: dict[str, tuple] = {}
+        refs: set[tuple[str | None, str]] = set()
+
+        def _scope_items(root):
+            """(loads, stores, (base, attr) pairs) of a module-level
+            statement WITHOUT descending into nested def/class scopes
+            (their decorators/defaults/bases evaluate here); lambda bodies
+            ARE walked (they run in this scope) with lambda args excluded."""
+            loads, stores, attrs = [], [], []
+
+            def visit(node, lam_bound):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef)):
+                    for d in node.decorator_list:
+                        visit(d, lam_bound)
+                    if isinstance(node, ast.ClassDef):
+                        for b in node.bases:
+                            visit(b, lam_bound)
+                        for k in node.keywords:
+                            visit(k.value, lam_bound)
+                    else:
+                        for d in node.args.defaults:
+                            visit(d, lam_bound)
+                        for d in node.args.kw_defaults:
+                            if d:
+                                visit(d, lam_bound)
+                    return
+                if isinstance(node, ast.Lambda):
+                    inner = set(lam_bound)
+                    a = node.args
+                    for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                        inner.add(arg.arg)
+                    if a.vararg:
+                        inner.add(a.vararg.arg)
+                    if a.kwarg:
+                        inner.add(a.kwarg.arg)
+                    visit(node.body, frozenset(inner))
+                    return
+                if isinstance(node, ast.Name):
+                    if isinstance(node.ctx, ast.Store):
+                        stores.append(node.id)
+                    elif isinstance(node.ctx, ast.Load) \
+                            and node.id not in lam_bound:
+                        loads.append(node.id)
+                    return
+                if isinstance(node, ast.Attribute) \
+                        and isinstance(node.value, ast.Name):
+                    attrs.append((node.value.id, node.attr))
+                for child in ast.iter_child_nodes(node):
+                    visit(child, lam_bound)
+
+            visit(root, frozenset())
+            return loads, stores, attrs
+
+        for stmt in tree.body:
+            loads, stores, attrs = _scope_items(stmt)
+            for nm in loads:
+                b = bindings.get(nm)
+                if b is None:
+                    continue        # builtin / external — no route
+                if b[0] == "def":
+                    refs.add((None, nm))
+                elif b[0] == "import" and b[1]:
+                    refs.add((b[1], b[2]))
+                # "var" / "modimport" / external import — a load of a
+                # variable or module OBJECT is not a def reference
+            for (base, attr) in attrs:
+                b = bindings.get(base)
+                if b and b[0] == "modimport" and b[1]:
+                    refs.add((b[1], attr))
+                elif b and b[0] == "import" and b[1]:
+                    # a from-imported CLASS: Class.method as a VALUE
+                    # references the class AND its method def
+                    refs.add((b[1], b[2]))
+                    refs.add((b[1], f"{b[2]}.{attr}"))
+            # apply this statement's bindings — LAST-WINS by order
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                bindings[stmt.name] = ("def", None, stmt.name)
+            elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                fm, mm = _import_tables([stmt], f)
+                for nm, (tgt, orig) in fm.items():
+                    bindings[nm] = (("import", tgt, orig) if tgt
+                                    else ("var", None, None))
+                for nm, pth in mm.items():
+                    bindings[nm] = ("modimport", pth, None)
+                if isinstance(stmt, ast.Import):
+                    # EXTERNAL `import x (as y)` aliases bind a module
+                    # OBJECT — they shadow (and thus unroute) any earlier
+                    # same-file def that carries the alias's name
+                    for a in stmt.names:
+                        nm = a.asname or a.name.split(".")[0]
+                        if nm not in mm:
+                            bindings[nm] = ("var", None, None)
+            else:
+                for nm in stores:
+                    bindings[nm] = ("var", None, None)
+        return refs, bindings
+
+    def _def_value_refs(fn_node, f, module_bindings):
+        """Round-24: the PROVABLE value references a def makes.
+
+        Resolution order (Python's own, minus full closure precision —
+        over-inclusive locally-bound = UNDER-routing, the conservative
+        direction for an audit gate):
+          1. a name bound ANYWHERE inside the def (local variable,
+             parameter, comprehension target, even a nested scope's
+             binding — over-inclusive by design) is a LOCAL, never a def
+             reference; `global`-declared names are module-scope again;
+          2. a def-level import alias (the lazy-import pattern) resolves
+             to the imported symbol — repo-internal routes to the
+             original, external imports bind locally (no route);
+          3. otherwise the MODULE-level binding (last-wins) decides:
+             def -> same-file reference, import -> the original symbol,
+             var / modimport / absent -> no def reference.
+        Attribute accesses (x.attr) NEVER route a same-file def by the
+        attr's NAME — only bases resolvable to an imported module/class
+        (a repo module alias or a from-imported symbol) make x.attr a
+        provable cross-file reference. client.close() proves nothing
+        about a local `def close()`."""
+        bound: set[str] = set()
+        declared_global: set[str] = set()
+        for n in ast.walk(fn_node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                bound.add(n.id)
+            elif isinstance(n, ast.arg):
+                bound.add(n.arg)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                bound.add(n.name)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                ast.ClassDef)):
+                bound.add(n.name)
+            elif isinstance(n, ast.Global):
+                declared_global.update(n.names)
+        bound -= declared_global
+        def_from, def_mod = _import_tables(fn_node.body, f)
+        # external from-imports bind LOCALLY (no route); repo-internal
+        # ones resolve below
+        for nm, (tgt, orig) in def_from.items():
+            if not tgt:
+                bound.add(nm)
+        # external `import x (as y)` aliases INSIDE the def bind a local
+        # module OBJECT too — never a same-file def that shares the name
+        for n in ast.walk(fn_node):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    nm = a.asname or a.name.split(".")[0]
+                    if nm not in def_mod:
+                        bound.add(nm)
+        refs: set[tuple[str | None, str]] = set()
+        for n in ast.walk(fn_node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                nm = n.id
+                if nm in bound:
+                    continue                # a local variable, not the def
+                if nm in def_from:
+                    tgt, orig = def_from[nm]
+                    if tgt:
+                        refs.add((tgt, orig))   # lazy import inside this def
+                    continue
+                if nm in def_mod:
+                    continue             # an imported MODULE OBJECT, no route
+                b = module_bindings.get(nm)
+                if b is None:
+                    continue             # builtin / external
+                if b[0] == "def":
+                    refs.add((None, nm))
+                elif b[0] == "import" and b[1]:
+                    refs.add((b[1], b[2]))
+            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                base = n.value.id
+                if base in bound:
+                    continue   # a LOCAL OBJECT: x.close() routes nothing
+                tgt_file = def_mod.get(base)
+                if tgt_file is None:
+                    b = module_bindings.get(base)
+                    if b and b[0] == "modimport" and b[1]:
+                        tgt_file = b[1]
+                    elif b and b[0] == "import" and b[1]:
+                        # a from-imported CLASS: Class.method as a VALUE
+                        refs.add((b[1], b[2]))
+                        refs.add((b[1], f"{b[2]}.{n.attr}"))
+                        continue
+                if tgt_file:
+                    refs.add((tgt_file, n.attr))
+                # every other base (self, client, srv, a local object) is
+                # an ordinary OBJECT: x.close() never routes a def close()
+        return refs
 
     # ---- 2. per-file analysis (defs + calls + imports, cached once)
     info: dict[str, dict] = {}
@@ -901,17 +1166,23 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
             tree = ast.parse(open(os.path.join(ROOT, f), encoding="utf-8").read())
         except Exception:  # noqa: BLE001 — other classes report parse errors
             continue
+        # v1.3 (round-24): the module scope FIRST — per-def reference
+        # resolution needs the module-level binding map (last-wins).
+        module_refs, module_bindings = _module_scope(tree, f)
         defs: dict[str, set[str]] = {}
-        # refs: the value-reference surface parallel to defs (round-23):
-        # routing must propagate through BOTH call edges and value edges.
-        refs: dict[str, set[str]] = {}
+        # refs: the PROVABLE value-reference surface parallel to defs
+        # (round-24): a routed def routes the defs it provably references
+        # AS A VALUE (handler/callback registration), scope-resolved —
+        # never by bare-name collision with a variable, an object's
+        # attribute, or an imported module's alias.
+        refs: dict[str, set[tuple[str | None, str]]] = {}
         # PRIVATE defs are routing NODES (a routed public def calls its
         # private helpers — they must propagate routing to what THEY call)
         # but are never FLAGGED: flagging is the public-API question only.
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defs[node.name] = _calls_of(node)
-                refs[node.name] = _refs_of(node)
+                refs[node.name] = _def_value_refs(node, f, module_bindings)
             elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
                 # v1.1 (calibration lesson): classes are routing nodes —
                 # BurhanScanner.report() lazily imports and calls
@@ -925,9 +1196,10 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                             and not m.name.startswith("_"):
                         defs[f"{node.name}.{m.name}"] = _calls_of(m)
-                        refs[f"{node.name}.{m.name}"] = _refs_of(m)
+                        refs[f"{node.name}.{m.name}"] = _def_value_refs(
+                            m, f, module_bindings)
                         merged |= _calls_of(m)
-                        merged_refs |= _refs_of(m)
+                        merged_refs |= refs[f"{node.name}.{m.name}"]
                 defs[node.name] = merged
                 refs[node.name] = merged_refs
         from_imports: dict[str, str] = {}
@@ -952,10 +1224,19 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                         # Map local name -> (file, original name).
                         from_imports[a.asname or a.name] = (tgt, a.name)
                 elif node.level and not mod and f.startswith("burhan/"):
-                    # `from . import sibling` — sibling module in same package
+                    # `from . import sibling` — sibling module OR PACKAGE
+                    # (round-24 package-init fallback: `from . import race
+                    # as race_pkg` must resolve to burhan/race/__init__.py
+                    # so the real `race_pkg.register(...)` attr-call wiring
+                    # is visible to mod_alias/attr_calls)
                     pkg_dir = f.rsplit("/", 1)[0]
                     for a in node.names:
                         p = _posix(os.path.join(pkg_dir, a.name + ".py"))
+                        if not os.path.exists(os.path.join(ROOT, p)):
+                            pinit = _posix(os.path.join(
+                                pkg_dir, a.name, "__init__.py"))
+                            if os.path.exists(os.path.join(ROOT, pinit)):
+                                p = pinit
                         if os.path.exists(os.path.join(ROOT, p)):
                             mod_alias[a.asname or a.name] = p
             elif isinstance(node, ast.Import):
@@ -966,9 +1247,6 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         allcalls = set()
         for c in defs.values():
             allcalls |= c
-        allrefs = set()
-        for r in refs.values():
-            allrefs |= r
         attr_calls = {(n.func.value.id, n.func.attr)
                       for n in ast.walk(tree)
                       if isinstance(n, ast.Call)
@@ -977,7 +1255,7 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         info[f] = {"defs": defs,
                    "refs": refs,
                    "module_calls": _calls_of(tree) - allcalls,
-                   "module_refs": _refs_of(tree) - allrefs,
+                   "module_refs": module_refs,
                    "from_imports": from_imports,
                    "mod_alias": mod_alias,
                    "attr_calls": attr_calls}
@@ -993,14 +1271,15 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
             elif c in info[e]["from_imports"]:
                 tf, orig = info[e]["from_imports"][c]
                 routed.add((tf, orig))
-        # v1.2: module-level VALUE references of an entry file route the
-        # referenced def (e.g. `HANDLERS = [ApiHandler]` at module scope
-        # of an entry script hands the class to the runtime as a value).
-        for r in info[e]["module_refs"]:
-            if r in info[e]["defs"]:
-                routed.add((e, r))
-            elif r in info[e]["from_imports"]:
-                tf, orig = info[e]["from_imports"][r]
+        # v1.3 (round-24): module-level VALUE references of an entry file
+        # route the referenced def (e.g. `HANDLERS = [ApiHandler]` at
+        # module scope of an entry script hands the class to the runtime
+        # as a value) — scope-resolved, provable references only.
+        for (tf, orig) in info[e]["module_refs"]:
+            if tf is None:
+                if orig in info[e]["defs"]:
+                    routed.add((e, orig))
+            elif tf in info and orig in info[tf]["defs"]:
                 routed.add((tf, orig))
 
     changed = True
@@ -1022,25 +1301,25 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                             and (tgt, orig) not in routed:
                         routed.add((tgt, orig))
                         changed = True
-            # v1.2 (round-23 / PR-149 CI catch): VALUE references route
-            # the referenced def — a bare Name load of a same-file def or a
-            # from-imported symbol inside a ROUTED def is a routing edge.
-            # `ThreadingHTTPServer((host, port), ApiHandler)` registers
-            # the handler CLASS as a value; the framework dispatches its
-            # do_POST → launch_scan at request time. Callback/handler
-            # registration is scheduling surface (over-routing accepted,
-            # same stance as the module-granular from-import rule v1).
-            for r in di["refs"].get(d, ()):
-                if r in di["defs"]:
-                    if (f, r) not in routed:
-                        routed.add((f, r))
+            # v1.3 (round-24 / PR-149 follow-up): VALUE references route
+            # ONLY provable, scope-resolved references. `ThreadingHTTPServer(
+            # (host, port), ApiHandler)` registers the handler CLASS as a
+            # value and the framework dispatches do_POST → launch_scan at
+            # request time, so a bare Name load of a same-file def, or of
+            # a from-imported symbol, inside a ROUTED def is a routing
+            # edge. NOT routed, ever: attribute names of ordinary objects
+            # (client.close() never routes a def close()), names locally
+            # bound as variables, external imports, and names whose
+            # module-level binding is a variable (shadowed defs).
+            for (tf, orig) in di["refs"].get(d, ()):
+                if tf is None:
+                    if orig in di["defs"] and (f, orig) not in routed:
+                        routed.add((f, orig))
                         changed = True
-                elif r in di["from_imports"]:
-                    tgt, orig = di["from_imports"][r]
-                    if tgt in info and orig in info[tgt]["defs"] \
-                            and (tgt, orig) not in routed:
-                        routed.add((tgt, orig))
-                        changed = True
+                elif tf in info and orig in info[tf]["defs"] \
+                        and (tf, orig) not in routed:
+                    routed.add((tf, orig))
+                    changed = True
             for (alias, attr) in di["attr_calls"]:
                 # resolve BOTH module aliases (import burhan.vault) and
                 # from-imported names (from burhan.vault import Vault) —
