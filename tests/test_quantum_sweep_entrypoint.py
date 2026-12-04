@@ -569,3 +569,320 @@ def test_entrypoint_detector_clean_on_wired_tree(tmp_path):
     flagged = {h.code for h in hits}
     assert "run_monitor_cycle" not in flagged, (
         "detector flags the WIRED shape — false positive on the fixed pattern")
+
+
+# ---------------------------------------------------------------------------
+# Round-25 (PR-149 follow-up): the scope-isolation tests. The round-24 fix
+# collected a def's imports and value references with ast.walk(), which
+# enters NESTED def/class bodies — an import, parameter, or local inside a
+# nested function leaked into the outer function's binding resolution (the
+# governing example: `from burhan.other import handler` inside nested must
+# never change what `handlers = [handler]` means in production_entry).
+# Each test pins one rule of Python's own scoping:
+#   - a nested def/class body is a SEPARATE scope (imports/params/locals
+#     bind there, never in the enclosing def);
+#   - if/try/for/while/with bodies create NO scope (followed);
+#   - the nested def/class NAME binds in the enclosing scope;
+#   - the nested def's decorators/defaults (and the nested class's bases)
+#     evaluate in the ENCLOSING scope (they are the outer def's references).
+# ---------------------------------------------------------------------------
+
+
+def test_nested_def_import_does_not_rebind_outer_scope_name(tmp_path):
+    """Round-25 RED — the governing example, verbatim shape.
+
+    An import inside a nested def binds ONLY inside that def. The outer
+    def's `handlers = [handler]` still refers to the module-level def
+    handler — the nested import must never redirect that value reference.
+    (At head ebb4b06 the leaked def-level import table made the outer
+    load route burhan/legacy.handler instead, leaving the module-level
+    def handler unrouted -> falsely flagged.)
+    """
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/legacy.py").write_text(textwrap.dedent("""
+        def handler():
+            return "legacy"
+        """), encoding="utf-8")
+    (tmp_path / "burhan/dispatch.py").write_text(textwrap.dedent("""
+        def handler():
+            return "module handler"
+
+        def production_entry():
+            def nested():
+                from burhan.legacy import handler
+                return handler
+            handlers = [handler]
+            return handlers
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.dispatch import production_entry
+
+        def main():
+            return production_entry()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_dispatch.py").write_text(
+        "from burhan.dispatch import handler\n", encoding="utf-8")
+    flagged, info = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    # per-(file, name) assertion: TWO defs carry the name `handler`
+    # (dispatch.py's module-level def and legacy.py's imported one) — a
+    # bare name-set cannot distinguish them. The pairs pin which FILE's
+    # binding the outer load truly resolves to.
+    pairs = {(e["file"], e["name"]) for e in info["flagged"]}
+    assert ("burhan/dispatch.py", "handler") not in pairs, (
+        "an import inside a NESTED def leaked into the outer def's "
+        "binding resolution: `handlers = [handler]` must still refer to "
+        "the module-level def handler, never to the nested scope's "
+        "import")
+    assert ("burhan/legacy.py", "handler") in pairs, (
+        "the leaked nested import wrongly routed legacy.handler too — "
+        "with the leak closed, the imported symbol is referenced by "
+        "nothing in production and must stay flagged")
+
+
+def test_nested_def_external_import_does_not_shadow_outer_binding(tmp_path):
+    """Round-25 RED — an EXTERNAL import inside a nested def binds only
+    there. At head the leaked external binding marked the name 'bound'
+    for the OUTER def too, so the outer value load read a local that
+    does not exist in its scope — the module-level def stayed flagged."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/extfmt.py").write_text(textwrap.dedent("""
+        def formatter():
+            return "module formatter"
+
+        def run_external_case():
+            def inner():
+                from some.external.pkg import formatter
+                return formatter
+            table = [formatter]
+            return table
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.extfmt import run_external_case
+
+        def main():
+            return run_external_case()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_extfmt.py").write_text(
+        "from burhan.extfmt import formatter\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "formatter" not in flagged, (
+        "an EXTERNAL import inside a nested def made the name look "
+        "locally bound in the outer def: the outer `table = [formatter]` "
+        "must still read the module-level def")
+
+
+def test_import_only_inside_unused_nested_def_does_not_route_imported_function(tmp_path):
+    """Round-25 RED — an import visible only inside an UNUSED nested def
+    proves nothing about the imported function's reachability. The outer
+    def never invokes nor registers the nested def, so the nested body's
+    reference is not the outer def's reference — the imported function
+    must stay flagged (unproven connection), never silently routed."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/supplier.py").write_text(textwrap.dedent("""
+        def supplied_tool():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "burhan/hostmod.py").write_text(textwrap.dedent("""
+        def run_host():
+            def dormant():
+                from burhan.supplier import supplied_tool
+                return supplied_tool
+            inventory = ["ready"]
+            return inventory
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.hostmod import run_host
+
+        def main():
+            return run_host()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_hostmod.py").write_text(
+        "from burhan.supplier import supplied_tool\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "supplied_tool" in flagged, (
+        "a reference that exists only inside an unused nested def was "
+        "attributed to the outer def and routed the imported function — "
+        "an unproven connection must stay flagged")
+
+
+def test_nested_parameter_and_local_do_not_shadow_outer_scope(tmp_path):
+    """Round-25 RED — a parameter or a local assignment inside a NESTED
+    def shadows the name only inside that nested def. The outer def's
+    value load still reads the module-level binding — a nested def's
+    parameters and locals are not the outer def's locals."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/queuemod.py").write_text(textwrap.dedent("""
+        def enqueue():
+            return "module enqueue"
+
+        def run_queue():
+            def worker(enqueue):
+                return enqueue
+            def setter():
+                enqueue = "local value"
+                return enqueue
+            jobs = [enqueue]
+            return jobs
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.queuemod import run_queue
+
+        def main():
+            return run_queue()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_queuemod.py").write_text(
+        "from burhan.queuemod import enqueue\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "enqueue" not in flagged, (
+        "a nested def's parameter/local named enqueue was treated as a "
+        "local of the OUTER def: `jobs = [enqueue]` must still refer to "
+        "the module-level def enqueue")
+
+
+def test_nested_def_same_name_is_a_local_binding_of_the_outer_scope(tmp_path):
+    """Round-25 pin — a nested def carrying the SAME NAME as a
+    module-level function is a LOCAL binding of the outer def. The outer
+    `plans = [executor]` refers to the NESTED def, never the module-level
+    one — the module-level def must STAY flagged (no production path to
+    it was ever proven; under-routing is the conservative direction)."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/dupnames.py").write_text(textwrap.dedent("""
+        def executor():
+            return "module executor"
+
+        def run_dup():
+            def executor():
+                return "nested executor"
+            plans = [executor]
+            return plans
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.dupnames import run_dup
+
+        def main():
+            return run_dup()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_dupnames.py").write_text(
+        "from burhan.dupnames import executor\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "executor" in flagged, (
+        "the outer `plans = [executor]` reads the NESTED def (a local "
+        "binding of the outer scope) — it is not a production reference "
+        "to the module-level def of the same name")
+
+
+def test_own_scope_imports_in_if_try_and_loops_stay_discoverable(tmp_path):
+    """Round-25 pin — if / try / for / with bodies create NO new scope:
+    a lazy import inside them belongs to the enclosing def and must stay
+    discoverable (scope isolation must only separate def/class bodies,
+    never the def's own conditional blocks)."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/lazyload.py").write_text(textwrap.dedent("""
+        def conditional_tool():
+            return 1
+
+        def retry_tool():
+            return 2
+
+        def loop_tool():
+            return 3
+        """), encoding="utf-8")
+    (tmp_path / "burhan/runnermod.py").write_text(textwrap.dedent("""
+        def run_guarded():
+            result = None
+            try:
+                from burhan.lazyload import retry_tool
+                result = retry_tool()
+            except ImportError:
+                result = None
+            if result is None:
+                from burhan.lazyload import conditional_tool
+                result = conditional_tool()
+            for _ in range(1):
+                from burhan.lazyload import loop_tool
+                result = loop_tool()
+            return result
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.runnermod import run_guarded
+
+        def main():
+            return run_guarded()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_runnermod.py").write_text(
+        "from burhan.lazyload import conditional_tool, retry_tool, "
+        "loop_tool\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    for tool in ("conditional_tool", "retry_tool", "loop_tool"):
+        assert tool not in flagged, (
+            f"an own-scope lazy import inside if/try/for ({tool}) stopped "
+            "resolving — if/try/loop bodies create no scope and must "
+            "stay discoverable")
+
+
+def test_nested_def_decorators_defaults_and_bases_evaluate_in_outer_scope(tmp_path):
+    """Round-25 pin — a nested def's decorators and default values, and
+    a nested class's bases, are evaluated in the ENCLOSING def's scope:
+    they are value references OF the outer def (a handler registered as
+    a decorator/default/base is scheduling surface), never part of the
+    nested body's private scope."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/hookmod.py").write_text(textwrap.dedent("""
+        def hook():
+            return "module hook"
+
+        def base_hook():
+            return "module base hook"
+
+        def run_hooks():
+            @hook
+            def inner(cb=hook):
+                return cb
+            class Inner(base_hook):
+                pass
+            return inner, Inner
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.hookmod import run_hooks
+
+        def main():
+            return run_hooks()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_hookmod.py").write_text(
+        "from burhan.hookmod import hook, base_hook\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "hook" not in flagged, (
+        "a nested def's DECORATOR (and default value) evaluates in the "
+        "outer def's scope — @hook is a value reference of run_hooks "
+        "and must route hook")
+    assert "base_hook" not in flagged, (
+        "a nested class's BASE evaluates in the outer def's scope — the "
+        "base reference must route base_hook")

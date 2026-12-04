@@ -895,20 +895,61 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 c.add(sub.func.id)
         return c
 
+    def _own_scope_nodes(body_nodes):
+        """Round-25 (the scope-isolation fix): yield the nodes of a
+        statement list's OWN scope, in source order — WITHOUT entering
+        nested def/async-def/class BODIES (a separate scope: their
+        imports, parameters, and locals bind THERE, never here), but
+        still yielding the nested def/class node itself (its NAME binds
+        here) and its decorators/default values/bases/keywords (they
+        evaluate HERE). if/try/for/while/with bodies create NO scope —
+        they are followed like the enclosing statement list. Lambda
+        bodies run in this scope too (walked; their arguments are
+        expression-local and stay over-inclusively 'bound' per the
+        documented conservative direction)."""
+        for node in body_nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield node
+                for d in node.decorator_list:
+                    yield from _own_scope_nodes([d])
+                for d in node.args.defaults:
+                    yield from _own_scope_nodes([d])
+                for d in node.args.kw_defaults:
+                    if d:
+                        yield from _own_scope_nodes([d])
+                continue
+            if isinstance(node, ast.ClassDef):
+                yield node
+                for d in node.decorator_list:
+                    yield from _own_scope_nodes([d])
+                for b in node.bases:
+                    yield from _own_scope_nodes([b])
+                for kw in node.keywords:
+                    yield from _own_scope_nodes([kw.value])
+                continue
+            yield node
+            yield from _own_scope_nodes(ast.iter_child_nodes(node))
+
     def _import_tables(body_nodes, f):
-        """Round-24 (the _refs_of over-breadth fix): the import bindings a
-        statement list makes, resolved against the importing file's
-        package. Returns (from_map, mod_map):
+        """Round-24 + round-25 (the _refs_of over-breadth fix + the
+        scope-isolation fix): the import bindings a statement list's OWN
+        scope makes, resolved against the importing file's package.
+        Returns (from_map, mod_map):
           from_map: local name -> (repo file, original symbol) for
             REPO-INTERNAL from-imports (symbol + alias aware); (None, None)
             for external ones — the binding exists but routes nowhere;
           mod_map:  local alias -> repo module file for `import x` /
             `from . import x` when the module is repo-internal.
         Lazy imports INSIDE a def resolve ONLY within that def (a
-        def-level alias never shadows module scope for other defs)."""
+        def-level alias never shadows module scope for other defs), and
+        round-25 adds: an import inside a NESTED def/class body binds in
+        THAT scope only — it never leaks into the enclosing def's table
+        (the governing example: `from . import handler` inside a nested
+        def must not change what `handler` means in the outer def);
+        imports inside if/try/for/while/with belong to the enclosing
+        scope and stay discoverable."""
         from_map, mod_map = {}, {}
-        for node in ast.walk(ast.Module(body=list(body_nodes),
-                                       type_ignores=[])):
+        for node in _own_scope_nodes(list(body_nodes)):
             if isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
                 if node.level and f.startswith("burhan/"):
@@ -1070,18 +1111,30 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         return refs, bindings
 
     def _def_value_refs(fn_node, f, module_bindings):
-        """Round-24: the PROVABLE value references a def makes.
+        """Round-24 + round-25: the PROVABLE value references a def makes
+        — SCOPE-ISOLATED (round-25): only the def's OWN scope counts. A
+        nested def/async-def/class body is a SEPARATE scope — its
+        imports, parameters, and locals bind THERE and never leak into
+        this def's resolution (the governing example: an import of
+        `handler` inside `nested` never changes what `handlers =
+        [handler]` means in the outer def); if/try/for/while/with bodies
+        create NO scope and are followed; a nested def/class NAME binds
+        here (a local, never a reference to a same-named module-level
+        def); a nested def's decorators/default values and a nested
+        class's bases evaluate HERE and are walked as this def's refs.
 
         Resolution order (Python's own, minus full closure precision —
         over-inclusive locally-bound = UNDER-routing, the conservative
         direction for an audit gate):
-          1. a name bound ANYWHERE inside the def (local variable,
-             parameter, comprehension target, even a nested scope's
-             binding — over-inclusive by design) is a LOCAL, never a def
-             reference; `global`-declared names are module-scope again;
-          2. a def-level import alias (the lazy-import pattern) resolves
-             to the imported symbol — repo-internal routes to the
-             original, external imports bind locally (no route);
+          1. a name bound in THIS def's own scope (its own parameters,
+             local variables, comprehension targets, except-handler
+             names, and the nested defs/classes it defines — the nested
+             NAME binds here) is a LOCAL, never a def reference;
+             `global`-declared names are module-scope again;
+          2. a def-level import alias of this def's OWN scope (the
+             lazy-import pattern, including inside if/try/loops)
+             resolves to the imported symbol — repo-internal routes to
+             the original, external imports bind locally (no route);
           3. otherwise the MODULE-level binding (last-wins) decides:
              def -> same-file reference, import -> the original symbol,
              var / modimport / absent -> no def reference.
@@ -1090,9 +1143,44 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         (a repo module alias or a from-imported symbol) make x.attr a
         provable cross-file reference. client.close() proves nothing
         about a local `def close()`."""
+        def _def_own_nodes(fn_node):
+            """Round-25: this def's OWN-scope node stream — its header
+            (decorators / default values / annotations / returns: they
+            evaluate where the def statement executes, and the old
+            ast.walk(fn_node) always counted them) plus its body WITHOUT
+            nested def/class bodies (yielded by _own_scope_nodes, which
+            still walks the nested headers' decorators/defaults/bases)."""
+            for d in fn_node.decorator_list:
+                yield from _own_scope_nodes([d])
+            a = fn_node.args
+            for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                if arg.annotation:
+                    yield from _own_scope_nodes([arg.annotation])
+            if a.vararg and a.vararg.annotation:
+                yield from _own_scope_nodes([a.vararg.annotation])
+            if a.kwarg and a.kwarg.annotation:
+                yield from _own_scope_nodes([a.kwarg.annotation])
+            for d in a.defaults:
+                yield from _own_scope_nodes([d])
+            for d in a.kw_defaults:
+                if d:
+                    yield from _own_scope_nodes([d])
+            if fn_node.returns:
+                yield from _own_scope_nodes([fn_node.returns])
+            yield from _own_scope_nodes(fn_node.body)
+
         bound: set[str] = set()
         declared_global: set[str] = set()
-        for n in ast.walk(fn_node):
+        # the def's OWN arguments bind in this scope (a NESTED def's
+        # parameters are that nested scope's locals, never this def's)
+        a = fn_node.args
+        for arg in a.posonlyargs + a.args + a.kwonlyargs:
+            bound.add(arg.arg)
+        if a.vararg:
+            bound.add(a.vararg.arg)
+        if a.kwarg:
+            bound.add(a.kwarg.arg)
+        for n in _def_own_nodes(fn_node):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
                 bound.add(n.id)
             elif isinstance(n, ast.arg):
@@ -1113,14 +1201,15 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 bound.add(nm)
         # external `import x (as y)` aliases INSIDE the def bind a local
         # module OBJECT too — never a same-file def that shares the name
-        for n in ast.walk(fn_node):
+        # (round-25: only the def's OWN-scope imports count)
+        for n in _def_own_nodes(fn_node):
             if isinstance(n, ast.Import):
                 for a in n.names:
                     nm = a.asname or a.name.split(".")[0]
                     if nm not in def_mod:
                         bound.add(nm)
         refs: set[tuple[str | None, str]] = set()
-        for n in ast.walk(fn_node):
+        for n in _def_own_nodes(fn_node):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
                 nm = n.id
                 if nm in bound:
