@@ -671,7 +671,7 @@ def scan_py(path: str) -> list[Hit]:
 
 # ============================================================ TypeScript scans
 TS_CATCH_EMPTY = re.compile(
-    r"catch\s*\([^)]*\))?\s*\{\s*(//[^\n]*)?\s*\}")
+    r"catch\s*(\([^)]*\))?\s*\{\s*(//[^\n]*)?\s*\}")
 TS_CATCH_RET = re.compile(
     r"catch\s*(\([^)]*\))?\s*\{\s*return(?:;|\s)")
 
