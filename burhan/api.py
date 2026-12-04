@@ -17,10 +17,18 @@ Security posture (a scanner's control plane must not become the vulnerability):
   - Binding a non-loopback host REQUIRES --token; requests must carry X-Auth-Token.
   - D11 (2026-12-03): every POST /api/scans target passes the SAME
     authorized-targets registry gate the CLI scan command enforces
-    (`require_authorized`/`authorize`) BEFORE any scan-side network
-    activity — no OAST arming, no DNS lookup, no connection, no probe,
-    no redirect. An unauthorized target gets a 403 structured refusal
-    and ZERO scan requests; a missing/corrupt registry fails CLOSED.
+    (`require_authorized`/`authorize`) BEFORE the scan layer is built:
+    a refused target gets NO BurhanScanner, NO OAST channel, and ZERO
+    scan requests to it (no probe, no connection, no redirect — the
+    object that issues scan requests never comes into existence).
+    The gate itself MAY resolve the target hostname while CLASSIFYING
+    it (socket.getaddrinfo inside authorize() →
+    _is_loopback_or_private): that is classification traffic, never
+    scan traffic — pinned by
+    tests/test_api_authorization_gate.py
+    (test_gate_classification_dns_is_not_scan_activity).
+    An unauthorized target gets a 403 structured refusal; a
+    missing/corrupt registry fails CLOSED.
   - The scan target is still enforced by the Scope engine (private-space blocked
     unless explicitly allowed per scan request).
 """
@@ -50,11 +58,14 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
     live-scan entry point exactly like the CLI scan command and the SaaS
     engine spawn (engine.ts spawns the CLI, which runs this same gate via
     require_authorized → authorize). The registry is the ONLY source of
-    truth for what may be scanned live, and it decides BEFORE any
-    scan-side network activity — no OAST arming (make_oast arms a PUBLIC
-    webhook channel for remote hosts), no scanner construction, no DNS
-    lookup, no connection, no probe, no redirect. An unauthorized target
-    is refused with ZERO scan requests; REST and CLI share one policy."""
+    truth for what may be scanned live, and it decides BEFORE the scan
+    layer is built: a refused target gets NO make_oast channel and NO
+    BurhanScanner, so ZERO scan requests reach it BY CONSTRUCTION (no
+    probe, no connection, no redirect). The gate itself MAY resolve the
+    target hostname while classifying it (getaddrinfo inside
+    authorize() → _is_loopback_or_private) — classification traffic,
+    never scan traffic; the refusal boundary (no scanner, no OAST, no
+    scan request) is what the tests pin. REST and CLI share one policy."""
     # THE GATE — first statement, before make_oast/BurhanScanner: the objects
     # below it are the scan layer that would touch the network, and they must
     # never come into existence for a target the registry refuses.
