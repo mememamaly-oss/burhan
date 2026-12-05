@@ -73,7 +73,7 @@ jobs:
           --privileged
           --name docker
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -292,7 +292,7 @@ jobs:
           --privileged
           --name docker
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:

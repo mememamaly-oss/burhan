@@ -93,7 +93,7 @@ jobs:
       # pins keys/report-pubkey.hex (owner-provisioned), never a CI key.
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f' 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -168,7 +168,7 @@ jobs:
     name: Engine (doctor / python suite / compliance parity)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -229,7 +229,7 @@ jobs:
     name: Secret scan (tracked files)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Scan tracked files for credential patterns
         run: |
@@ -245,7 +245,7 @@ jobs:
     name: Tree hygiene (no tracked runtime artifacts)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # R16-1: the add -A lesson as a PERMANENT gate. r15 twice swept
       # runtime output onto main (results/scan.json via cce5852 AND again
@@ -276,7 +276,7 @@ jobs:
       security-events: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -392,7 +392,7 @@ jobs:
     name: Compliance registry drift guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -419,7 +419,7 @@ jobs:
       # production key NEVER reaches CI).
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -470,7 +470,7 @@ jobs:
       # exactly as strict as before.)
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -514,7 +514,7 @@ jobs:
       # wired at the sign step below.)
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -594,7 +594,7 @@ jobs:
       # The action spawns the engine; the engine signs every report.
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start the fixture target (the "external app" being scanned)
         run: |
@@ -638,7 +638,7 @@ jobs:
     timeout-minutes: 15
     if: github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start the fixture target
         run: |
@@ -730,7 +730,7 @@ jobs:
       # Needed by this job's benchmark + reproducibility-pair scan steps.
       BURHAN_REPORT_SIGNING_KEY_HEX: '1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -811,7 +811,7 @@ jobs:
     name: Docker image (non-root runtime contract)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Dockerfile
         run: docker build --tag burhan-ci:${{ github.sha }} .
