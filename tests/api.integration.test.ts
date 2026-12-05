@@ -90,6 +90,25 @@ async function api(jar: Jar, method: string, p: string, body?: unknown): Promise
   });
 }
 
+// --- D10 (2026-12-03): bootstrap claim token issuance -------------------------
+// The tests play the OWNER'S side of the issuance ceremony: create the claim
+// row directly (the same insert scripts/generate_bootstrap_claim.ts performs
+// on the trusted machine) and hand the RAW token to the caller — exactly the
+// flow the production owner follows, minus the trusted-machine requirement.
+import { createHash, randomBytes } from "crypto";
+
+async function issueClaim(opts: { expiresAt?: Date } = {}): Promise<string> {
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+  await db.bootstrapClaim.create({
+    data: {
+      tokenHash,
+      expiresAt: opts.expiresAt ?? new Date(Date.now() + 60 * 60 * 1000),
+    },
+  });
+  return token;
+}
+
 // --- lifecycle ---------------------------------------------------------------
 
 beforeAll(async () => {
@@ -164,6 +183,106 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
     expect(((await r.json()) as { needsBootstrap: boolean }).needsBootstrap).toBe(true);
   });
 
+  // --- D10 (2026-12-03): the bootstrap CLAIM TOKEN gate. The race guards
+  // below make "exactly one first admin" true; the claim gate makes
+  // "only the owner's chosen operator" true. These tests pin every
+  // mandatory property, in order, while the instance is still fresh.
+
+  test("D10: bootstrap WITHOUT a claim token is refused (403), no user created", async () => {
+    expect(await db.user.count()).toBe(0);
+    const r = await fetch(`${BASE}/api/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "no-token@integration.test",
+        password: "No-Token-Passw0rd!",
+        name: "No Token",
+        orgName: "No Token Org",
+      }),
+    });
+    expect(r.status).toBe(403);
+    const body = (await r.json()) as { error?: string };
+    expect(body.error).toBeTruthy();
+    // the refusal must never echo anything token-like back
+    expect(body.error).not.toContain("claimToken");
+    expect(await db.user.count()).toBe(0);
+  });
+
+  test("D10: a WRONG claim token is refused with the SAME opaque message (no oracle)", async () => {
+    expect(await db.user.count()).toBe(0);
+    const wrongToken = "totally-wrong-token-value-0123456789abcdef";
+    const r = await fetch(`${BASE}/api/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "wrong-token@integration.test",
+        password: "Wrong-Token-Passw0rd!",
+        name: "Wrong Token",
+        orgName: "Wrong Token Org",
+        claimToken: wrongToken,
+      }),
+    });
+    expect(r.status).toBe(403);
+    const body = (await r.json()) as { error?: string };
+    // same opaque refusal as the missing-token case — an attacker cannot
+    // learn whether a guessed token is expired, consumed, or never existed
+    expect(body.error).toContain("رمز تنشيط المنصة");
+    // and NEVER the presented value itself
+    expect(body.error).not.toContain(wrongToken);
+    expect(await db.user.count()).toBe(0);
+  });
+
+  test("D10: an EXPIRED claim token is refused (403) and stays unconsumed", async () => {
+    expect(await db.user.count()).toBe(0);
+    const expired = await issueClaim({ expiresAt: new Date(Date.now() - 1_000) });
+    const r = await fetch(`${BASE}/api/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "expired@integration.test",
+        password: "Expired-Passw0rd!",
+        name: "Expired",
+        orgName: "Expired Org",
+        claimToken: expired,
+      }),
+    });
+    expect(r.status).toBe(403);
+    expect(await db.user.count()).toBe(0);
+    // the expired row was NOT consumed (consumedAt stays null) — the
+    // consumption UPDATE only matches not-expired rows
+    const row = await db.bootstrapClaim.findFirst({
+      where: { tokenHash: createHash("sha256").update(expired, "utf8").digest("hex") },
+    });
+    expect(row?.consumedAt).toBeNull();
+  });
+
+  test("D10: RACE — two concurrent bootstraps with the SAME token: exactly ONE wins", async () => {
+    expect(await db.user.count()).toBe(0);
+    const token = await issueClaim();
+    const results = await Promise.all(
+      ["same-token-a@integration.test", "same-token-b@integration.test"].map((email) =>
+        fetch(`${BASE}/api/bootstrap`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: "Same-Token-Passw0rd!", name: "Same Token", orgName: "Same Token Org", claimToken: token }),
+        }).then(async (r) => ({ status: r.status, body: (await r.json()) as { userId?: string; orgId?: string } }))
+      )
+    );
+    const wins = results.filter((r) => r.status === 200);
+    const losses = results.filter((r) => r.status !== 200);
+    // exactly ONE consumed the token and created the admin; the other
+    // lost the atomic consumption → the opaque 403 refusal
+    expect(wins.length).toBe(1);
+    expect(losses.length).toBe(1);
+    expect(losses[0].status).toBe(403);
+    expect(await db.user.count()).toBe(1);
+    // restore pristine fresh-instance state for the lock tests below
+    await db.user.delete({ where: { id: wins[0].body.userId! } });
+    await db.organization.delete({ where: { id: wins[0].body.orgId! } });
+    await db.platformLock.deleteMany({});
+    expect(await db.user.count()).toBe(0);
+  });
+
   // --- RACE AUDIT 2026-10-31: deterministic regressions for the two
   // reclaim-path behaviors. The stampede test below can only reach the
   // reclaim interleaving by scheduler luck; these two FORCE it by seeding
@@ -175,6 +294,7 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
     await db.platformLock.create({
       data: { key: "bootstrap", createdAt: new Date(Date.now() - 60_000) },
     });
+    const staleToken = await issueClaim();
     const r = await fetch(`${BASE}/api/bootstrap`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -183,6 +303,7 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
         password: "Stale-Passw0rd!",
         name: "Stale Reclaimer",
         orgName: "Reclaimed Org",
+        claimToken: staleToken,
       }),
     });
     expect(r.status).toBe(200);
@@ -190,12 +311,30 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
     expect(body.userId).toBeTruthy();
     expect(body.orgId).toBeTruthy();
     expect(await db.user.count()).toBe(1);
+    // D10: the token this success burned is DEAD. To prove it against the
+    // CLAIM gate (not the bootstrap-closed fast path), restore the fresh
+    // instance state first — then a replay of the burned token is refused
+    // by the gate itself (403), not by "bootstrap already done" (409).
+    await db.user.delete({ where: { id: body.userId! } });
+    await db.organization.delete({ where: { id: body.orgId! } });
+    expect(await db.user.count()).toBe(0);
+    const replay = await fetch(`${BASE}/api/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "replayer@integration.test",
+        password: "Replay-Passw0rd!",
+        name: "Replayer",
+        orgName: "Replay Org",
+        claimToken: staleToken,
+      }),
+    });
+    expect(replay.status).toBe(403);
+    expect(await db.user.count()).toBe(0);
     // restore pristine fresh-instance state for the stampede test below
     // (this suite is order-dependent by design). AuditLog rows are
     // APPEND-ONLY since 2026-10-31 (DB trigger) — they stay; they do not
     // affect any count assertion below.
-    await db.user.delete({ where: { id: body.userId! } });
-    await db.organization.delete({ where: { id: body.orgId! } });
     await db.platformLock.deleteMany({});
     expect(await db.user.count()).toBe(0);
     expect(await db.platformLock.count()).toBe(0);
@@ -214,6 +353,7 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
         password: "Inflight-Passw0rd!",
         name: "In Flight",
         orgName: "Inflight Org",
+        claimToken: await issueClaim(),
       }),
     });
     expect(r.status).toBe(409);
@@ -225,12 +365,16 @@ describe("bootstrap atomicity + auth + RBAC over the wire", () => {
 
   test("RACE: 10 concurrent bootstrap POSTs — exactly ONE wins", async () => {
     const emails = Array.from({ length: 10 }, (_, i) => `racer${i}@integration.test`);
+    // D10: every racer carries its OWN valid claim token, so all 10 pass
+    // the claim gate and race the PlatformLock exactly like before (the
+    // same-token concurrency case is pinned by the D10 race test above).
+    const tokens = await Promise.all(emails.map(() => issueClaim()));
     const results = await Promise.all(
-      emails.map((email) =>
+      emails.map((email, i) =>
         fetch(`${BASE}/api/bootstrap`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password: "Racer-Passw0rd!", name: `Racer`, orgName: "Race Org" }),
+          body: JSON.stringify({ email, password: "Racer-Passw0rd!", name: `Racer`, orgName: "Race Org", claimToken: tokens[i] }),
         }).then(async (r) => ({ status: r.status, body: (await r.json()) as { orgId?: string } }))
       )
     );

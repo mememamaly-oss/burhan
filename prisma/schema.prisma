@@ -37,8 +37,8 @@ model Organization {
   id          String       @id @default(cuid())
   name        String
   slug        String       @unique
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
   memberships Membership[]
   targets     Target[]
   scans       Scan[]
@@ -207,6 +207,26 @@ model TwinGraph {
 model PlatformLock {
   key       String   @id
   createdAt DateTime @default(now())
+}
+
+// D10 (2026-12-03, owner order): BOOTSTRAP CLAIM TOKEN — creating the FIRST
+// platform admin requires proof of possession of a single-use, expiring
+// claim token issued to the owner OUT-OF-BAND (scripts/generate_bootstrap_claim.ts
+// on the trusted machine; the raw token is printed exactly once and is never
+// stored, logged, or committed). Only the token's SHA-256 hash is stored.
+// The token is high-entropy random material (256 bits), NOT a human password:
+// no salt/KDF is needed — a plain SHA-256 + unique-index lookup is the
+// correct construction (the standard bearer-token pattern; timing safety
+// comes from the entropy, not from a slow hash). Consumption is the single
+// atomic UPDATE in the bootstrap route (consumedAt set where still null and
+// not expired) — exactly one concurrent request can win it.
+model BootstrapClaim {
+  id         String    @id @default(cuid())
+  tokenHash  String    @unique
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  consumedAt DateTime?
+  consumedBy String?
 }
 
 // SHARED-STORE RATE LIMITER (owner order 2026-10-31, part 2.9): the login
