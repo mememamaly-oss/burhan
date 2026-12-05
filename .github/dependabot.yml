@@ -24,3 +24,18 @@ updates:
     labels:
       - dependencies
     open-pull-requests-limit: 5
+
+  # D7 (2026-12-03): GitHub Actions — .github/workflows/* is an actively used
+  # ecosystem (every CI job runs from it) and it was NOT monitored at all:
+  # a workflow action staying stale is a supply-chain exposure the pip/npm
+  # entries cannot cover. Monthly cadence: actions move slower than libraries
+  # and a quieter schedule keeps the PR noise low (pip/npm stay weekly).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    commit-message:
+      prefix: "deps(actions)"
+    labels:
+      - dependencies
+    open-pull-requests-limit: 3

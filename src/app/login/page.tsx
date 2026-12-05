@@ -79,6 +79,9 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [orgName, setOrgName] = useState("");
+  // D10: the bootstrap claim token — single-use, expiring, issued to the
+  // owner out-of-band; the first admin cannot be created without it.
+  const [claimToken, setClaimToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -118,7 +121,7 @@ export default function LoginPage() {
     setError(null);
     try {
       if (mode === "bootstrap") {
-        await api.bootstrap({ email, name: name || undefined, password, orgName: orgName || undefined });
+        await api.bootstrap({ email, name: name || undefined, password, orgName: orgName || undefined, claimToken: claimToken.trim() });
         toast.success(t("toasts.signedIn"));
       }
       await signInWithCredentials(email, password);
@@ -170,6 +173,16 @@ export default function LoginPage() {
                 <div className="grid gap-2">
                   <Label htmlFor="org">{t("login.orgName")}</Label>
                   <Input id="org" value={orgName} onChange={(e) => setOrgName(e.target.value)} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="claimToken">{t("login.claimToken")}</Label>
+                  <Input
+                    id="claimToken" required dir="ltr" className="text-start font-mono text-[13px]"
+                    autoComplete="off" spellCheck={false}
+                    placeholder={t("login.claimTokenPlaceholder")}
+                    value={claimToken} onChange={(e) => setClaimToken(e.target.value)}
+                  />
+                  <p className="text-xs leading-5 text-muted-foreground">{t("login.claimTokenHint")}</p>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="pw">{t("login.password")}</Label>
