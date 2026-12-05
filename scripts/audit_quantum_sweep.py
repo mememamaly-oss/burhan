@@ -997,64 +997,218 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
             yield node
             yield from _calls_own_nodes(ast.iter_child_nodes(node))
 
+    def _scope_binding_events(body_nodes, in_class, out):
+        """Round-27 (the redefinition-aware liveness): the ordered binding
+        events of a def's OWN scope, in source order — 3-tuples:
+          ("bind", name, node)   a nested def statement binds `name` here
+          ("shadow", name, None) `name` rebound to a NON-def (an assignment
+                                 target, a for/with target, an except name,
+                                 a def-level import alias) — the nested def
+                                 under that name is GONE from this position
+                                 on (Python's own semantics)
+          ("use", name, None)    `name` loaded here (a call or a value)
+          ("classbind", ...)     same shapes INSIDE a nested class body —
+                                 they bind the CLASS namespace, never this
+                                 function scope (the tracker ignores them);
+                                 loads inside the class body DO read this
+                                 scope ("use" events still fire)
+        A nested def's BODY is a separate scope — never entered here
+        (liveness absorbs it). Comprehension targets bind the
+        comprehension's OWN scope (Py3) — never a shadow here. Lambda
+        bodies run in this scope — their loads count as uses."""
+        for node in body_nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append(("bind" if not in_class else "classbind",
+                            node.name, node))
+                for d in node.decorator_list:
+                    _scope_binding_events([d], in_class, out)
+                a = node.args
+                for arg in a.posonlyargs + a.args + a.kwonlyargs:
+                    if arg.annotation:
+                        _scope_binding_events([arg.annotation], in_class,
+                                              out)
+                if a.vararg and a.vararg.annotation:
+                    _scope_binding_events([a.vararg.annotation], in_class,
+                                          out)
+                if a.kwarg and a.kwarg.annotation:
+                    _scope_binding_events([a.kwarg.annotation], in_class,
+                                          out)
+                for d in a.defaults:
+                    _scope_binding_events([d], in_class, out)
+                for d in a.kw_defaults:
+                    if d:
+                        _scope_binding_events([d], in_class, out)
+                if node.returns:
+                    _scope_binding_events([node.returns], in_class, out)
+                continue
+            if isinstance(node, ast.ClassDef):
+                out.append(("bind" if not in_class else "classbind",
+                            node.name, node))
+                for d in node.decorator_list:
+                    _scope_binding_events([d], in_class, out)
+                for b in node.bases:
+                    _scope_binding_events([b], in_class, out)
+                for kw in node.keywords:
+                    _scope_binding_events([kw.value], in_class, out)
+                _scope_binding_events(node.body, True, out)
+                continue
+            if isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Store):
+                    out.append(("shadow" if not in_class else "classbind",
+                                node.id, None))
+                else:
+                    out.append(("use", node.id, None))
+                continue
+            if isinstance(node, ast.ExceptHandler):
+                if node.name:
+                    out.append(("shadow" if not in_class else "classbind",
+                                node.name, None))
+                if node.type:
+                    _scope_binding_events([node.type], in_class, out)
+                _scope_binding_events(node.body, in_class, out)
+                continue
+            if isinstance(node, ast.comprehension):
+                # the target binds the comprehension's OWN scope (Py3) —
+                # never a shadow here; iter/ifs still evaluate with lexical
+                # lookups (their loads are uses)
+                _scope_binding_events([node.iter], in_class, out)
+                _scope_binding_events(node.ifs, in_class, out)
+                continue
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                # a def-level import binds a module OBJECT / imported
+                # symbol here — it shadows any same-named nested def from
+                # this position on (Python's own semantics)
+                if isinstance(node, ast.Import):
+                    names = [a.asname or a.name.split(".")[0]
+                             for a in node.names]
+                else:
+                    names = [a.asname or a.name for a in node.names]
+                for nm in names:
+                    out.append(("shadow" if not in_class else "classbind",
+                                nm, None))
+                continue
+            for child in ast.iter_child_nodes(node):
+                _scope_binding_events([child], in_class, out)
+
     def _exec_nodes(fn_node) -> list:
-        """Round-26: a def's full EXECUTION surface — the nodes whose
-        execution belongs to `fn_node`:
+        """Round-26 + round-27: a def's full EXECUTION surface — the nodes
+        whose execution belongs to `fn_node`:
           1. its header (decorators / default values / annotations /
-             returns — they evaluate where the def statement executes;
-             ast.walk(fn_node) always counted them and they stay);
-          2. its DIRECT body stream (_calls_own_nodes: nested def
-             headers, nested class bodies, if/try/loops, lambdas —
-             but never nested def BODIES);
-          3. the bodies of USED nested defs — the liveness rule: a
-             nested def CALLED in this surface (`nested()`) or loaded
-             as a VALUE (an executor job: executor.submit(_run_range,
-             ...); a signal handler: signal.signal(SIGINT, _monitor); a
-             callback-table entry: handlers = [_monitor]) is dispatched
-             at runtime, so its body IS this def's execution surface
-             (the real repo shapes: burhan/race/engine.py's _run_range
-             → send_one, burhan/browser.py's _monitor →
-             kill_all_drivers). Liveness is transitive — a used nested
-             def's own used nested defs join too (handled recursively).
-          A nested def used NOWHERE in the surface (nor inside any used
+             returns — they evaluate where the def statement executes);
+          2. its DIRECT body stream (_calls_own_nodes: nested def headers,
+             nested class bodies, if/try/loops, lambdas — but never nested
+             def BODIES);
+          3. the bodies of LIVE nested defs. Round-27 makes the round-26
+             name-based liveness rule ORDER-AWARE (the audit catch: a
+             nested def REBOUND to a non-def before the call —
+             `callback = lambda: None; callback()` — never executes, yet
+             its body leaked into the wiring): a use (a call or a value
+             load) absorbs the nested def bound to that name AT THE
+             USE'S POSITION; a non-def rebinding shadows it for every
+             later use. Liveness is transitive and closure-aware — an
+             absorbed def's own body may use FURTHER nested defs
+             (recursively) and may close over SIBLING defs of this scope,
+             resolved against the binding SNAPSHOT at the absorption
+             point (the closure's late-binding semantics: the sibling
+             binding visible where the enclosing def was invoked).
+             Nested CLASS-body methods stay out — their names bind the
+             class namespace ("classbind"), never this scope.
+          A nested def used NOWHERE in this surface (nor inside any live
           nested def) is DORMANT: its body's calls are not this def's
           calls and must never wire the callee (the round-26 governing
           example: a never-invoked `dormant_function()` whose inner
-          `cleanup_helper()` call must not route `def cleanup_helper`).
-          Methods of a nested class stay out: they are dispatch targets
-          of the created object, not direct execution of this scope
-          (the repo's 3 such call sites are private helpers of visitor
-          classes — never flagged — and unproven, the conservative
-          direction for an audit gate)."""
-        direct = list(_calls_own_nodes([fn_node])) \
+          `cleanup_helper()` call must not route `def cleanup_helper`)."""
+        out = list(_calls_own_nodes([fn_node])) \
             + list(_calls_own_nodes(fn_node.body))
-        nested: dict[str, ast.AST] = {}
-        for sub in ast.walk(fn_node):
-            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                    and sub is not fn_node:
-                nested[sub.name] = sub  # last binding wins
-        if not nested:
-            return direct
-        used = {n.func.id for n in direct
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-        used |= {n.id for n in direct
-                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-        out = direct
-        for nm, nd in nested.items():
-            if nm in used:
-                out += _exec_nodes(nd)
+        absorbed: set[int] = set()
+
+        def _absorb(def_node, snap):
+            # a live nested def: its header + body stream join, and its
+            # own scope's events walk with the ENCLOSING snapshot seeded
+            # in (its closure uses of this scope's names resolve against
+            # the bindings visible at the absorption point)
+            if id(def_node) in absorbed:
+                return
+            absorbed.add(id(def_node))
+            out.extend(_calls_own_nodes([def_node]))
+            out.extend(_calls_own_nodes(def_node.body))
+            _walk(def_node.body, snap)
+
+        def _walk(body_nodes, base):
+            binding: dict[str, ast.AST] = dict(base)
+            events: list = []
+            _scope_binding_events(body_nodes, False, events)
+            for kind, nm, nd in events:
+                if kind == "bind":
+                    binding[nm] = nd
+                elif kind == "shadow":
+                    binding[nm] = None
+                elif kind == "use":
+                    v = binding.get(nm)
+                    if v is not None:
+                        _absorb(v, dict(binding))
+                # "classbind" — a class-namespace binding: ignored here
+
+        _walk(fn_node.body, {})
         return out
+
+    def _abs_mod(node, f):
+        """Round-27: a from-import's ABSOLUTE dotted module against the
+        importing file — relative imports resolve against the importing
+        file's package (level-aware: `from .. import x` in burhan/race/a.py
+        climbs TWO components — the old math always climbed one);
+        absolute imports pass through. Returns "" when the climb leaves
+        the engine package (nothing binds resolvable here)."""
+        mod = node.module or ""
+        if node.level and f.startswith("burhan/"):
+            parts = f.split("/")[:-node.level]
+            if len(parts) < 1:
+                return ""
+            pkg = ".".join(parts)
+            return (pkg + "." + mod).lstrip(".") if mod else pkg
+        return mod
+
+    def _from_import_target(mod_abs, a):
+        """Round-27: resolve ONE from-import binding (`from MOD import NAME
+        (as ALIAS)`) against the repo tree — MOD as FILE (the classic
+        round-24 rule: NAME is a symbol of that file), and NEW (the
+        round-27 audit catch — the aliased-submodule shape
+        `from burhan import impact as impact_mod` never resolved, so a
+        genuinely wired public function looked unreachable):
+          1. MOD is a repo file → NAME is its symbol;
+          2. NAME is a repo-internal SUBMODULE of MOD (a file or a
+             package __init__ under MOD's directory) → a MODULE alias
+             binding (routes attr calls made on it);
+          3. MOD is a repo-internal PACKAGE → NAME may be a symbol of
+             its __init__ (from burhan.race import register).
+        Returns ("sym", (file, orig)) / ("mod", file) / None (external)."""
+        if mod_abs and fmap.get(mod_abs):
+            return ("sym", (fmap[mod_abs], a.name))
+        base = mod_abs.replace(".", "/") if mod_abs else ""
+        if base:
+            sub = _posix(os.path.join(base, a.name + ".py"))
+            if os.path.exists(os.path.join(ROOT, sub)):
+                return ("mod", sub)
+            subi = _posix(os.path.join(base, a.name, "__init__.py"))
+            if os.path.exists(os.path.join(ROOT, subi)):
+                return ("mod", subi)
+            pinit = _posix(os.path.join(base, "__init__.py"))
+            if os.path.exists(os.path.join(ROOT, pinit)):
+                return ("sym", (pinit, a.name))
+        return None
 
     def _import_tables(body_nodes, f):
         """Round-24 + round-25 (the _refs_of over-breadth fix + the
-        scope-isolation fix): the import bindings a statement list's OWN
-        scope makes, resolved against the importing file's package.
-        Returns (from_map, mod_map):
+        scope-isolation fix) + round-27 (the unified from-import
+        resolution — see _from_import_target): the import bindings a
+        statement list's OWN scope makes, resolved against the importing
+        file's package. Returns (from_map, mod_map):
           from_map: local name -> (repo file, original symbol) for
             REPO-INTERNAL from-imports (symbol + alias aware); (None, None)
             for external ones — the binding exists but routes nowhere;
           mod_map:  local alias -> repo module file for `import x` /
-            `from . import x` when the module is repo-internal.
+            `from . import x` / `from PKG import SUBMODULE` when the
+            module is repo-internal.
         Lazy imports INSIDE a def resolve ONLY within that def (a
         def-level alias never shadows module scope for other defs), and
         round-25 adds: an import inside a NESTED def/class body binds in
@@ -1066,36 +1220,16 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
         from_map, mod_map = {}, {}
         for node in _own_scope_nodes(list(body_nodes)):
             if isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                if node.level and f.startswith("burhan/"):
-                    pkg = f.rsplit("/", 1)[0].replace("/", ".")
-                    mod_abs = (pkg + "." + mod).lstrip(".") if mod else pkg
-                else:
-                    mod_abs = mod
-                tgt = fmap.get(mod_abs) if mod_abs else None
-                if tgt:
-                    for a in node.names:
-                        from_map[a.asname or a.name] = (tgt, a.name)
-                elif node.level and not mod and f.startswith("burhan/"):
-                    # `from . import sibling` — sibling module OR PACKAGE in
-                    # the same package (round-24: `from . import race as
-                    # race_pkg` resolves to burhan/race/__init__.py — the
-                    # package-init fallback; without it the REAL wiring
-                    # `race_pkg.register(...)` in orchestrator was
-                    # invisible to the attr_calls resolution and the
-                    # genuinely-wired register looked unreachable)
-                    pkg_dir = f.rsplit("/", 1)[0]
-                    for a in node.names:
-                        p = _posix(os.path.join(pkg_dir, a.name + ".py"))
-                        if not os.path.exists(os.path.join(ROOT, p)):
-                            pinit = _posix(os.path.join(
-                                pkg_dir, a.name, "__init__.py"))
-                            if os.path.exists(os.path.join(ROOT, pinit)):
-                                p = pinit
-                        if os.path.exists(os.path.join(ROOT, p)):
-                            mod_map[a.asname or a.name] = p
-                else:
-                    for a in node.names:
+                mod_abs = _abs_mod(node, f)
+                if node.level and mod_abs == "":
+                    continue   # climbed out of the package — nothing binds
+                for a in node.names:
+                    r = _from_import_target(mod_abs, a)
+                    if r and r[0] == "sym":
+                        from_map[a.asname or a.name] = r[1]
+                    elif r and r[0] == "mod":
+                        mod_map[a.asname or a.name] = r[1]
+                    else:
                         from_map[a.asname or a.name] = (None, None)
             elif isinstance(node, ast.Import):
                 for a in node.names:
@@ -1405,76 +1539,101 @@ def entrypoint_wiring_report(py_files: list[str]) -> tuple[list[Hit], dict]:
                 # could not see it. A class routes the names its METHODS
                 # call (merged), and its methods become separately routable
                 # defs so the reachability is per-method, not per-file.
+                methods = {m.name: m for m in node.body
+                           if isinstance(m, (ast.FunctionDef,
+                                             ast.AsyncFunctionDef))}
+                # round-27 (the class-merge liveness): the class's merged
+                # surface is its LIVE methods —
+                #   - PUBLIC methods: the dispatch surface (the class used
+                #     ⇒ any public method may be dispatched at runtime);
+                #   - DUNDER methods (`__init__`, `__enter__`, ...): the
+                #     framework dispatches them on instantiation/use;
+                #   - a regular PRIVATE method joins only when a LIVE
+                #     method reaches it through a self/cls/ClassName attr
+                #     call or value load — TRANSITIVELY (the real repo
+                #     shapes: WeakRandomPhase._family_chain → jrand.*,
+                #     BurhanScanner._run_race_battery → race_pkg.register,
+                #     BrowserEngine._ensure → register_driver).
+                #     A private method NO live method ever reaches is DEAD
+                #     surface: its calls must never wire the class's
+                #     callees (the round-27 audit catch: an unused private
+                #     method's callee looked production-wired through the
+                #     merge and hid from the sweep's report). Private
+                #     methods stay UNFLAGGED (the flag stage excludes
+                #     "_"-prefixed and "."-containing names) — the class
+                #     routes them, the sweep never flags them.
+                streams = {nm: _exec_nodes(m) for nm, m in methods.items()}
+
+                def _method_edges(m_stream):
+                    # self/cls/ClassName attr references (a CALL or a VALUE
+                    # load) — the provable method-dispatch surface inside
+                    # this class
+                    return {n.attr for n in m_stream
+                            if isinstance(n, ast.Attribute)
+                            and isinstance(n.value, ast.Name)
+                            and n.value.id in ("self", "cls", node.name)}
+
+                live = {nm for nm in methods
+                        if not nm.startswith("_")
+                        or (nm.startswith("__") and nm.endswith("__"))}
+                changed = True
+                while changed:
+                    changed = False
+                    for nm in sorted(live):
+                        for attr in _method_edges(streams[nm]):
+                            if attr in methods and attr not in live:
+                                live.add(attr)
+                                changed = True
                 merged = set()
                 merged_refs = set()
                 merged_attr = set()
-                for m in node.body:
-                    if not isinstance(m, (ast.FunctionDef,
-                                          ast.AsyncFunctionDef)):
-                        continue
-                    # round-26 (the class-merge extension): EVERY method —
-                    # public AND private — is a routing node of its class.
-                    # A private method's execution is the class's
-                    # execution: public methods reach it via self._x(),
-                    # an attr call on an ordinary object that name-based
-                    # resolution can never route, so the class merge is
-                    # the provable surface (the real repo shapes:
-                    # WeakRandomPhase._family_chain → jrand.*,
-                    # BurhanScanner._run_race_battery → race_pkg.register,
-                    # BrowserEngine._ensure → register_driver). Private
-                    # methods stay UNFLAGGED (the flag stage excludes
-                    # "_"-prefixed and "."-containing names) — the class
-                    # routes them, the sweep never flags them.
-                    m_stream = _exec_nodes(m)
+                for nm, m in methods.items():
+                    if nm not in live:
+                        continue    # dead private surface — never wired
+                    m_stream = streams[nm]
                     merged |= _bare_calls(m_stream)
                     merged_attr |= _attr_calls(m_stream)
-                    if not m.name.startswith("_"):
-                        defs[f"{node.name}.{m.name}"] = _bare_calls(m_stream)
-                        defs_attr[f"{node.name}.{m.name}"] = \
+                    if not nm.startswith("_"):
+                        defs[f"{node.name}.{nm}"] = _bare_calls(m_stream)
+                        defs_attr[f"{node.name}.{nm}"] = \
                             _attr_calls(m_stream)
-                        refs[f"{node.name}.{m.name}"] = _def_value_refs(
+                        refs[f"{node.name}.{nm}"] = _def_value_refs(
                             m, f, module_bindings)
-                        merged_refs |= refs[f"{node.name}.{m.name}"]
+                        merged_refs |= refs[f"{node.name}.{nm}"]
+                    else:
+                        # a LIVE private method's value refs join the class's
+                        # merged refs (its execution is the class's)
+                        merged_refs |= _def_value_refs(m, f, module_bindings)
                 defs[node.name] = merged
                 refs[node.name] = merged_refs
                 defs_attr[node.name] = merged_attr
-        from_imports: dict[str, str] = {}
+        from_imports: dict[str, tuple] = {}
         mod_alias: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 # RELATIVE imports (from .prioritize import X — the engine's
                 # documented lazy-import pattern) resolve against the
-                # importing file's package; absolute ones against the tree.
-                mod = node.module or ""
-                if node.level and f.startswith("burhan/"):
-                    pkg = f.rsplit("/", 1)[0].replace("/", ".")
-                    mod_abs = (pkg + "." + mod).lstrip(".") if mod else pkg
-                else:
-                    mod_abs = mod
-                if mod_abs and fmap.get(mod_abs):
-                    tgt = fmap[mod_abs]
-                    for a in node.names:
-                        # symbol import, ALIAS-AWARE: `from .evidence import
-                        # build_proof as build_finding_proof` — the call site
-                        # says build_finding_proof, the def says build_proof.
-                        # Map local name -> (file, original name).
-                        from_imports[a.asname or a.name] = (tgt, a.name)
-                elif node.level and not mod and f.startswith("burhan/"):
-                    # `from . import sibling` — sibling module OR PACKAGE
-                    # (round-24 package-init fallback: `from . import race
-                    # as race_pkg` must resolve to burhan/race/__init__.py
-                    # so the real `race_pkg.register(...)` attr-call wiring
-                    # is visible to mod_alias/defs_attr)
-                    pkg_dir = f.rsplit("/", 1)[0]
-                    for a in node.names:
-                        p = _posix(os.path.join(pkg_dir, a.name + ".py"))
-                        if not os.path.exists(os.path.join(ROOT, p)):
-                            pinit = _posix(os.path.join(
-                                pkg_dir, a.name, "__init__.py"))
-                            if os.path.exists(os.path.join(ROOT, pinit)):
-                                p = pinit
-                        if os.path.exists(os.path.join(ROOT, p)):
-                            mod_alias[a.asname or a.name] = p
+                # importing file's package (level-aware, round-27); absolute
+                # ones against the tree. The resolution is the unified
+                # _from_import_target (round-27): module-as-FILE symbol,
+                # repo-internal SUBMODULE (from burhan import impact as
+                # impact_mod — the audit catch), and package-__init__ symbol
+                # (from burhan.race import register).
+                mod_abs = _abs_mod(node, f)
+                if node.level and mod_abs == "":
+                    continue   # climbed out of the package — nothing binds
+                for a in node.names:
+                    # symbol import, ALIAS-AWARE: `from .evidence import
+                    # build_proof as build_finding_proof` — the call site
+                    # says build_finding_proof, the def says build_proof.
+                    # Map local name -> (file, original name).
+                    r = _from_import_target(mod_abs, a)
+                    if not r:
+                        continue       # external — no route (v1 stance)
+                    if r[0] == "sym":
+                        from_imports[a.asname or a.name] = r[1]
+                    else:
+                        mod_alias[a.asname or a.name] = r[1]
             elif isinstance(node, ast.Import):
                 for a in node.names:
                     p = a.name.replace(".", "/") + ".py"
