@@ -51,10 +51,14 @@ jobs:
     # REAL run (2026-12-05): the SHA-pinned ossf/scorecard-action@v2.6.0
     # assesses this PUBLIC repository. Results: SARIF -> this repo's
     # Security tab (scorecard category) + published to
-    # api.securityscorecards.dev + kept as a run artifact.
+    # api.securityscorecards.dev (default branch only) + kept as a run
+    # artifact. Runs on PRs too — the upstream action supports exactly two
+    # shapes (options.go: isPullRequestEvent() || isDefaultBranch()), and
+    # a PR run is what makes every merge's scorecard visible BEFORE
+    # landing on main.
     name: OSSF Scorecard (SARIF -> Security tab + publish)
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     permissions:
       # publish_results needs id-token (OIDC); the SARIF upload needs
       # security-events; the checks read the repo/actions metadata.
