@@ -32,6 +32,23 @@ async function one(i: number) {
         password: "Racer-Passw0rd!",
         name: "Racer",
         orgName: "Race Org",
+        // D10: the claim gate now fronts the bootstrap — mint one claim per
+        // iteration via the database (the caller already truncates tables
+        // between iterations, so stale rows cannot accumulate)
+        claimToken: (await (async () => {
+          const { PrismaClient } = await import("@prisma/client");
+          const { createHash, randomBytes } = await import("crypto");
+          const p = new PrismaClient();
+          const tok = randomBytes(32).toString("base64url");
+          await p.bootstrapClaim.create({
+            data: {
+              tokenHash: createHash("sha256").update(tok, "utf8").digest("hex"),
+              expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+            },
+          });
+          await p.$disconnect();
+          return tok;
+        })()),
       }),
     });
     let body: Record<string, unknown> = {};

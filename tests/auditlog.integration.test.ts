@@ -14,6 +14,7 @@
  * definition; a trigger is not reachable from Prisma at all.
  */
 import { describe, test, expect, beforeAll } from "bun:test";
+import { createHash, randomBytes } from "crypto";  // D10: claim-token minting (tests play the owner side)
 import { db } from "@/lib/db";
 
 const BASE = process.env.INTEGRATION_SERVER_URL || "";
@@ -64,7 +65,16 @@ beforeAll(async () => {
     }
   }
   if (!authed) {
-    const bs = await fetch(`${BASE}/api/bootstrap`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "audit-admin@integration.test", password: "Audit-Admin-Passw0rd!", name: "Audit Admin", orgName: "Audit Org" }) });
+    // D10: the fallback bootstrap needs a claim token — mint one directly
+    // (the owner's issuance side, same insert the generation script performs)
+    const claimToken = randomBytes(32).toString("base64url");
+    await db.bootstrapClaim.create({
+      data: {
+        tokenHash: createHash("sha256").update(claimToken, "utf8").digest("hex"),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    const bs = await fetch(`${BASE}/api/bootstrap`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "audit-admin@integration.test", password: "Audit-Admin-Passw0rd!", name: "Audit Admin", orgName: "Audit Org", claimToken }) });
     if (bs.status === 200) {
       authed = await tryLogin("audit-admin@integration.test", "Audit-Admin-Passw0rd!");
     }
