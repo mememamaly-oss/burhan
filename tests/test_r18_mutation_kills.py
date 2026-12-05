@@ -58,14 +58,16 @@ def test_seed_material_min_boundary_inclusive():
 
 
 def test_seed_material_short_string_message_names_policy_ids():
-    # x__seed_material__mutmut_34: message must carry RT-03/RT-04
-    with pytest.raises(SeedPolicyError, match="RT-03/RT-04"):
+    # x__seed_material__mutmut_34: the refusal message must name the policy
+    # (hardening PR-1: the seed path is compatibility-only — the message
+    # contract is "seed too short: <N> bytes" after the #146 rewrite)
+    with pytest.raises(SeedPolicyError, match="seed too short"):
         _seed_material("short")
 
 
 def test_seed_material_short_bytes_message_names_policy_ids():
     # the bytes branch of the same message contract
-    with pytest.raises(SeedPolicyError, match="RT-03/RT-04"):
+    with pytest.raises(SeedPolicyError, match="seed too short"):
         _seed_material(b"0123456789abcdef")   # 16 bytes < 32
 
 
@@ -87,11 +89,19 @@ def test_seed_material_uppercase_hex_decodes_as_hex():
 
 def test_audit_block_schema_keys_are_the_documented_set():
     # x_audit_block__mutmut_45..52: every key literal is part of the
-    # public verification contract (independent_verify reads them)
+    # public verification contract (independent_verify reads them).
+    # Hardening PR-1 (report-signing key separation, ported from #146):
+    # the schema gains signature_status / key_source / key_id — the
+    # independent verifier reads them to reject unsigned and legacy
+    # seed-derived blocks fail-closed.
+    # v3 follow-up (2026-12-03 audit): the schema gains document_digest —
+    # the full-document coverage (race_analysis/symbolic_analysis ride
+    # the signature); the verifier rejects digest-less v2 blocks by default.
     _, blk = _block()
     assert set(blk) == {
         "merkle_root", "findings_count", "algorithm", "leaf_spec",
-        "signature_scheme", "signed_message_spec", "public_key_b64",
+        "signature_scheme", "signed_message_spec", "document_digest",
+        "signature_status", "key_source", "key_id", "public_key_b64",
         "signature_b64", "recipe"}
 
 
@@ -115,14 +125,26 @@ def test_audit_block_signature_verifies_against_embedded_key():
 
 
 def test_audit_block_seed_falls_back_to_report_seed():
-    # x_audit_block__mutmut_11..17: effective_seed must prefer the
-    # explicit seed, else report["seed"]; signing key follows it
+    # x_audit_block__mutmut_11..17 (hardening PR-1, ported from #146): the
+    # signing key NEVER follows the report seed anymore — the keypair comes
+    # from BURHAN_REPORT_SIGNING_KEY_HEX (report_signing_keypair), and a
+    # seed-derived key must NOT match the block's embedded public key.
+    # The seed is compatibility-only (it stays in the report for the
+    # Merkle chain, never for signing).
     report = {"run_id": "r18-killer",
               "seed": b"0123456789abcdef0123456789abcdef",
               "findings": []}
-    explicit = audit_block(dict(report), seed=None)
-    priv, pub = derive_keypair(report["seed"])
-    assert base64.b64decode(explicit["public_key_b64"]) == pub
+    blk = audit_block(dict(report), seed=None)
+    _seed_priv, seed_pub = derive_keypair(report["seed"])
+    embedded = base64.b64decode(blk["public_key_b64"])
+    # the OLD vulnerable behavior (key == f(public seed)) must NOT hold:
+    assert embedded != seed_pub
+    # the block is signed under the env-provisioned key and verifies
+    # against its own embedded key (the block's whole job):
+    from burhan.audit import report_signing_keypair, REPORT_SIGNING_KEY_ENV
+    _priv, expected_pub = report_signing_keypair()
+    assert embedded == expected_pub
+    assert blk["key_source"] == REPORT_SIGNING_KEY_ENV
 
 
 def test_audit_block_decode_is_lowercase_ascii_codec():
