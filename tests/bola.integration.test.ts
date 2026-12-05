@@ -20,6 +20,7 @@
  * is scripts/run_integration_tests.sh.
  */
 import { describe, test, expect, beforeAll } from "bun:test";
+import { createHash, randomBytes } from "crypto";  // D10: claim-token minting (tests play the owner side)
 import fs from "fs";
 import path from "path";
 import { db } from "@/lib/db";
@@ -103,10 +104,19 @@ async function adminSession(): Promise<void> {
   const bs = await fetch(`${BASE}/api/bootstrap`);
   const { needsBootstrap } = (await bs.json()) as { needsBootstrap: boolean };
   if (needsBootstrap) {
+    // D10: bootstrap requires a claim token — mint one directly (the
+    // owner's issuance side, same insert the generation script performs)
+    const claimToken = randomBytes(32).toString("base64url");
+    await db.bootstrapClaim.create({
+      data: {
+        tokenHash: createHash("sha256").update(claimToken, "utf8").digest("hex"),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
     const r = await fetch(`${BASE}/api/bootstrap`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASS, name: "Bola Admin", orgName: "Bola Org A" }),
+      body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASS, name: "Bola Admin", orgName: "Bola Org A", claimToken }),
     });
     expect(r.status).toBe(200);
     orgA = ((await r.json()) as { orgId: string }).orgId;

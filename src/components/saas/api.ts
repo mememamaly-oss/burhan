@@ -294,7 +294,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   bootstrapStatus: () => req<{ needsBootstrap: boolean }>("/api/bootstrap"),
-  bootstrap: (body: { email: string; name?: string; password: string; orgName?: string }) =>
+  bootstrap: (body: { email: string; name?: string; password: string; orgName?: string; claimToken: string }) =>
     req<{ ok: boolean; userId: string; orgId: string }>("/api/bootstrap", { method: "POST", body: JSON.stringify(body) }),
   me: () => req<Me>("/api/me"),
   orgOverview: (orgId: string) => req<OrgOverview>(`/api/orgs/${orgId}`),

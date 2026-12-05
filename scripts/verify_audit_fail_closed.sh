@@ -74,10 +74,21 @@ for i in $(seq 1 60); do
 done
 [ "$READY" = "1" ] || { echo "FATAL: probe server failed to start"; tail -30 "$LOG"; exit 1; }
 
+# --- D10 (2026-12-03): the first-instance bootstrap REQUIRES a claim token -------
+# Mint one directly in the throwaway DB (the owner's issuance side — the same
+# insert scripts/generate_bootstrap_claim.ts performs on the trusted machine).
+# The raw token exists ONLY in this shell variable for the one probe below;
+# it is never printed, logged, or persisted in plaintext.
+CLAIM_TOKEN="$(openssl rand -hex 32)"
+CLAIM_HASH="$(printf %s "$CLAIM_TOKEN" | sha256sum | cut -d' ' -f1)"
+"$PSQL_BIN" "$AUDITFC_OWNER_URL" -v ON_ERROR_STOP=1 \
+  -c "INSERT INTO \"BootstrapClaim\" (\"id\", \"tokenHash\", \"createdAt\", \"expiresAt\") VALUES (gen_random_uuid()::text, '$CLAIM_HASH', now(), now() + interval '1 hour');" >/dev/null \
+  || { echo "FATAL: could not mint the bootstrap claim token"; exit 1; }
+
 # --- the privileged action over HTTP ---------------------------------------------
 HTTP_CODE="$(curl -s -o /tmp/auditfc-resp.json -w '%{http_code}' -m 60 -X POST "${URL}/api/bootstrap" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@auditfc.test","password":"Auditfc-Passw0rd!","name":"Audit FC","orgName":"Audit FC Org"}')"
+  -d '{"email":"admin@auditfc.test","password":"Auditfc-Passw0rd!","name":"Audit FC","orgName":"Audit FC Org","claimToken":"'"$CLAIM_TOKEN"'"}')"
 
 # --- ground truth from the database (owner view) ----------------------------------
 Q() { "$PSQL_BIN" "$AUDITFC_OWNER_URL" -tAc "$1" | tr -d '[:space:]'; }
