@@ -76,8 +76,12 @@ jobs:
           results_file: scorecard-results.sarif
           results_format: sarif
           # PUBLIC repo (visibility=public): publishing is supported by
-          # design and gives the badge/verify endpoints their data.
-          publish_results: true
+          # design. The publish endpoint accepts the DEFAULT branch only
+          # (verified live, run 47521628619: "Only the default branch
+          # main is supported" on a branch dispatch), so publish is on
+          # for main and off for any other ref (branch dispatches and
+          # schedules still run the FULL analysis + SARIF upload).
+          publish_results: ${{ github.ref == 'refs/heads/main' }}
       - name: Upload the SARIF to the Security tab
         uses: github/codeql-action/upload-sarif@v3
         with:
