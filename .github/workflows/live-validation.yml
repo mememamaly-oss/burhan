@@ -272,7 +272,7 @@ jobs:
 
       - name: Upload live-validation artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: live-validation-crapi-dvga
           path: |
@@ -410,7 +410,7 @@ jobs:
 
       - name: Upload r10 live-validation artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # the verdict JSON is written on EVERY path (success, gate
           # failure, mid-scan death); the scan reports and store db

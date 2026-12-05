@@ -76,7 +76,7 @@ jobs:
             echo
             echo "\`ossf/scorecard-action@v2\` is not resolvable by this runner's action proxy, and Scorecard is github.com-public-repo-only by design — this private mirror can never be its target. Full note in the \`scorecard-limitation\` artifact. In-place supply-chain coverage: CodeQL security-extended, engine SARIF dogfood, dependency review (PR), Dependabot weekly, SPDX SBOM."
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: scorecard-limitation
           path: scorecard-limitation.md
@@ -126,7 +126,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release upload "$TAG" sbom.spdx.json --clobber -R "$REPO"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom-spdx
           path: sbom.spdx.json
