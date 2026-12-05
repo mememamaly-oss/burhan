@@ -886,3 +886,821 @@ def test_nested_def_decorators_defaults_and_bases_evaluate_in_outer_scope(tmp_pa
     assert "base_hook" not in flagged, (
         "a nested class's BASE evaluates in the outer def's scope — the "
         "base reference must route base_hook")
+
+
+# ---------------------------------------------------------------------------
+# Round-26 (PR-149 follow-up, the CALL-side scope isolation): the
+# independent audit found two remaining leak paths after round-25 closed
+# the reference/import side:
+#   - _calls_of() collected a def's calls with ast.walk(), which enters
+#     NESTED def bodies — a call inside a never-invoked nested function
+#     leaked into the enclosing def's call set and silently wired the
+#     callee (a dormant nested `cleanup_helper()` made the analyzer
+#     believe `def cleanup_helper` is production-wired, hiding it from
+#     the sweep's report);
+#   - attr_calls was collected FILE-GLOBALLY (ast.walk(tree)) and then
+#     consulted for EVERY routed def of the file — an attr call made in
+#     an UNROUTED def or a DORMANT nested def wired cross-file targets
+#     as if a DIFFERENT, connected function had made it.
+# Each test pins one rule (fixture names are UNIQUE synthetic names:
+# test-file words feed the sweep's test_words, so a fixture must never
+# collide with a real engine def name — an unrouted real def would
+# become flag-eligible through the fixture alone):
+#   - a dormant nested def (never called, never loaded as a value in
+#     the enclosing surface) contributes NOTHING — bare and attr calls;
+#   - a USED nested def is real execution: CALLED (`nested()`) or loaded
+#     as a VALUE (an executor job / a signal handler / a callback-table
+#     entry) — its body IS the enclosing def's execution surface (the
+#     real repo shapes: a concurrency battery's per-range helper handed
+#     to an executor; a SIGINT monitor thread handed to Thread(target=));
+#   - own-scope calls inside if/try/for stay discoverable (no scope
+#     boundary), bare AND attr shapes;
+#   - a module-scope attr call of an ENTRY file stays routed.
+# ---------------------------------------------------------------------------
+
+
+def test_dormant_nested_def_call_does_not_route_the_callee(tmp_path):
+    """Round-26 RED — the audit's governing example, verbatim shape.
+
+    `dormant_function` is never invoked and never loaded as a value in
+    production_entry's execution surface, so the `cleanup_helper()`
+    call inside it NEVER RUNS — it must not wire `def cleanup_helper`.
+    At the merged head (dac6aa9) ast.walk() entered the nested body,
+    leaked the call into production_entry's call set, and silently hid
+    the unreachable function from the sweep's report."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/callleak.py").write_text(textwrap.dedent("""
+        def cleanup_helper():
+            return "clean"
+
+        def production_entry():
+            def dormant_function():
+                return cleanup_helper()
+            return "ready"
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.callleak import production_entry
+
+        def main():
+            return production_entry()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_callleak.py").write_text(
+        "from burhan.callleak import cleanup_helper\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "cleanup_helper" in flagged, (
+        "a call inside a NEVER-INVOKED nested def leaked into the outer "
+        "def's call set and wired the callee — a dormant body's calls "
+        "are not the enclosing def's execution")
+
+
+def test_dormant_nested_and_sibling_attr_calls_bind_to_their_own_def(tmp_path):
+    """Round-26 RED — the file-global attr_calls leak.
+
+    attr calls were collected with ast.walk(tree) into ONE file-global
+    set and then consulted for EVERY routed def of the file: an attr
+    call made inside a DORMANT nested def (or an unrouted sibling def)
+    wired its cross-file target as if a CONNECTED function had made it.
+    attr calls must bind to the def that contains them."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/targetmod.py").write_text(textwrap.dedent("""
+        def tool_fn():
+            return 1
+
+        def helper_fn():
+            return 2
+        """), encoding="utf-8")
+    (tmp_path / "burhan/attrleak.py").write_text(textwrap.dedent("""
+        import burhan.targetmod as targetmod
+
+        def routed_entry():
+            return "ready"
+
+        def dormant_attr_caller():
+            def dormant_nested():
+                return targetmod.tool_fn()
+            return "dormant"
+
+        def idle_sibling():
+            return targetmod.helper_fn()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.attrleak import routed_entry
+
+        def main():
+            return routed_entry()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_attrleak.py").write_text(
+        "from burhan.targetmod import tool_fn, helper_fn\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "tool_fn" in flagged, (
+        "an attr call inside a DORMANT nested def leaked through the "
+        "file-global attr_calls set and wired targetmod.tool_fn — attr "
+        "calls must bind to the def that contains them")
+    assert "helper_fn" in flagged, (
+        "an attr call inside an UNROUTED sibling def leaked through "
+        "the file-global attr_calls set — a connected function must "
+        "never inherit another def's attr calls")
+
+
+def test_invoked_nested_def_body_is_execution_surface(tmp_path):
+    """Round-26 pin — a nested def the enclosing def CALLS is real
+    execution: its body's calls ARE the enclosing def's call surface.
+    (The real repo shape: a concurrency battery's nested per-range
+    helper is invoked by its enclosing def, and the per-range body's
+    single-send call is that single-send's only wiring.)"""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/nestedlive.py").write_text(textwrap.dedent("""
+        def send_one():
+            return 1
+
+        def send_concurrent():
+            def _run_range(i):
+                return send_one()
+            return _run_range(0)
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.nestedlive import send_concurrent
+
+        def main():
+            return send_concurrent()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_nestedlive.py").write_text(
+        "from burhan.nestedlive import send_one\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "send_one" not in flagged, (
+        "an INVOKED nested def's body is the enclosing def's execution "
+        "surface — scope isolation must separate DORMANT nested bodies, "
+        "never the calls of a nested def that actually runs")
+
+
+def test_value_loaded_nested_def_body_is_execution_surface(tmp_path):
+    """Round-26 pin — a nested def handed OUT as a VALUE (an executor
+    job, a signal handler, a callback-table entry) is dispatched by the
+    framework at runtime: its body is real execution surface of the
+    enclosing def. (The real repo shapes: a concurrency battery submits
+    its per-range helper to an executor; the browser module hands its
+    SIGINT monitor to Thread(target=...) so the driver sweep keeps
+    running.)"""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/valuelive.py").write_text(textwrap.dedent("""
+        def stop_all_machines():
+            return []
+
+        def arm_monitor():
+            def _monitor(signum, frame):
+                return stop_all_machines()
+            handlers = [_monitor]
+            return handlers
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.valuelive import arm_monitor
+
+        def main():
+            return arm_monitor()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_valuelive.py").write_text(
+        "from burhan.valuelive import stop_all_machines\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "stop_all_machines" not in flagged, (
+        "a VALUE-loaded nested def (handed to a runtime dispatcher) is "
+        "real execution — loading the nested name in the enclosing "
+        "surface must keep its body's calls wired")
+
+
+def test_module_scope_attr_call_in_entry_stays_routed(tmp_path):
+    """Round-26 pin — a module-scope attr CALL in an ENTRY script
+    (executes at import: REGISTRY = targetmod.tool_fn()) keeps routing
+    the target. Removing the file-global attr_calls set must never
+    lose a module-scope edge of an entry file."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/entryattr.py").write_text(textwrap.dedent("""
+        def tool_fn():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "scripts/run_due.py").write_text(textwrap.dedent("""
+        import burhan.entryattr as entryattr
+
+        REGISTRY = entryattr.tool_fn()
+
+        def main():
+            return REGISTRY
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_entryattr.py").write_text(
+        "from burhan.entryattr import tool_fn\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "tool_fn" not in flagged, (
+        "a module-scope attr call of an ENTRY script executes at import "
+        "and must keep routing its target")
+
+
+def test_own_scope_calls_inside_if_try_and_loops_stay_discoverable(tmp_path):
+    """Round-26 pin — if / try / for / while bodies create NO scope
+    boundary: a call inside them belongs to the enclosing def's
+    execution surface and must stay discoverable (scope isolation must
+    separate def/class bodies only, never the def's own conditional
+    blocks) — the call-side twin of the round-25 import pin."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/condcalls.py").write_text(textwrap.dedent("""
+        def cond_tool_a():
+            return 1
+
+        def cond_tool_b():
+            return 2
+
+        def cond_tool_c():
+            return 3
+
+        def run_conditional_calls():
+            result = None
+            try:
+                result = cond_tool_a()
+            except Exception:
+                result = None
+            if result is None:
+                result = cond_tool_b()
+            for _ in range(1):
+                result = cond_tool_c()
+            return result
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.condcalls import run_conditional_calls
+
+        def main():
+            return run_conditional_calls()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_condcalls.py").write_text(
+        "from burhan.condcalls import cond_tool_a, cond_tool_b, "
+        "cond_tool_c\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    for tool in ("cond_tool_a", "cond_tool_b", "cond_tool_c"):
+        assert tool not in flagged, (
+            f"an own-scope call inside if/try/for ({tool}) stopped "
+            "resolving — conditional blocks create no scope boundary and "
+            "must stay discoverable")
+
+
+def test_own_scope_attr_calls_inside_if_try_stay_discoverable(tmp_path):
+    """Round-26 pin — the attr-call twin: an alias attr call inside
+    if/try bodies of a ROUTED def is that def's own execution surface
+    and must keep routing the aliased target (per-def attr binding
+    must follow the def's own conditional blocks, never lose them)."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/condtarget.py").write_text(textwrap.dedent("""
+        def cond_tool_x():
+            return 1
+
+        def cond_tool_y():
+            return 2
+        """), encoding="utf-8")
+    (tmp_path / "burhan/condattr.py").write_text(textwrap.dedent("""
+        import burhan.condtarget as condtarget
+
+        def run_conditional_attr():
+            result = None
+            try:
+                result = condtarget.cond_tool_x()
+            except Exception:
+                result = None
+            if result is None:
+                result = condtarget.cond_tool_y()
+            return result
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.condattr import run_conditional_attr
+
+        def main():
+            return run_conditional_attr()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_condattr.py").write_text(
+        "from burhan.condtarget import cond_tool_x, cond_tool_y\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    for tool in ("cond_tool_x", "cond_tool_y"):
+        assert tool not in flagged, (
+            f"an own-scope attr call inside if/try ({tool}) of a routed "
+            "def stopped routing the aliased target — conditional "
+            "blocks create no scope boundary")
+
+
+# ---------------------------------------------------------------------------
+# Round-27 (the independent audit of the round-26 fix): three remaining
+# precision defects, each pinned by its own test —
+#   (a) REDEFINITION: the r26 liveness rule was NAME-based — any load/call
+#       of a nested def's NAME anywhere in the surface marked it used. A
+#       nested def REBOUND to a non-def before the call
+#       (`callback = lambda: None; callback()`) never executes — the
+#       runtime runs the lambda — yet its body leaked into the wiring;
+#   (b) CLASS MERGE: the r26 class-merge extension merged EVERY method's
+#       calls (public AND private). A private method NO live method ever
+#       reaches (`self._x()` / `cls._x()` / `ClassName._x()`) is DEAD
+#       surface — its callees must not look production-wired through the
+#       class (a dead private method hid a genuinely unwired function
+#       from the report);
+#   (c) IMPORT RESOLUTION: `from burhan import impact as impact_mod`
+#       (a from-imported SUBMODULE of a repo package) never resolved —
+#       the from-import logic only resolved module-as-FILE, so
+#       `impact_mod.execute_impact_probes()` wired nothing and a
+#       genuinely wired public function looked unreachable;
+#   plus the r26 gap this audit found while reading: a USED nested def's
+#   body closes over its SIBLINGS (`a()` is live, a's body calls `b()`)
+#   — the r26 used-set scanned only the DIRECT stream, so b's body never
+#   joined and b's callees were falsely flagged.
+# ---------------------------------------------------------------------------
+
+
+def test_shadowed_nested_def_name_does_not_route_the_callee(tmp_path):
+    """Round-27 RED — the redefinition catch (a), verbatim shape.
+
+    `callback` is REBOUND to a lambda BEFORE the call, so the call
+    executes the LAMBDA — the nested def's body never runs, and its
+    `important_helper()` call must not wire `def important_helper`. The
+    r26 name-based liveness saw the `callback` NAME in the surface and
+    wired the def anyway."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/shadowleak.py").write_text(textwrap.dedent("""
+        def important_helper():
+            return 1
+
+        def process():
+            def callback():
+                return important_helper()
+            callback = lambda: None
+            callback()
+            return "done"
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.shadowleak import process
+
+        def main():
+            return process()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_shadowleak.py").write_text(
+        "from burhan.shadowleak import important_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "important_helper" in flagged, (
+        "a nested def REBOUND to a lambda before the call never executes "
+        "— its body's calls must not wire the callee (the r26 name-based "
+        "liveness rule wired it)")
+
+
+def test_nested_def_used_before_shadowing_stays_live(tmp_path):
+    """Round-27 pin — ORDER matters: a use that PRECEDES the rebinding
+    executes the def (`callback()` before `callback = lambda: None`).
+    The fix must narrow liveness at the rebinding point, never blanket-
+    kill the name."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/ordershape.py").write_text(textwrap.dedent("""
+        def order_live_helper():
+            return 1
+
+        def process():
+            def callback():
+                return order_live_helper()
+            callback()
+            callback = lambda: None
+            return "done"
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.ordershape import process
+
+        def main():
+            return process()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_ordershape.py").write_text(
+        "from burhan.ordershape import order_live_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "order_live_helper" not in flagged, (
+        "a use of the nested def BEFORE the rebinding executes the def — "
+        "order-aware liveness must keep it wired")
+
+
+def test_live_nested_body_sibling_closure_use_stays_wired(tmp_path):
+    """Round-27 RED — the r26 gap this audit found: a USED nested def's
+    body closes over its SIBLING. `a()` is live, a's body calls `b()` —
+    b's body is outer's execution surface too. The r26 used-set scanned
+    only the DIRECT stream, so b never became live and b's callee was
+    FALSELY flagged."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/closurleak.py").write_text(textwrap.dedent("""
+        def closure_target():
+            return 1
+
+        def process():
+            def a():
+                return b()
+            def b():
+                return closure_target()
+            return a()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.closurleak import process
+
+        def main():
+            return process()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_closurleak.py").write_text(
+        "from burhan.closurleak import closure_target\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "closure_target" not in flagged, (
+        "a live nested def's body closes over its SIBLING defs — the "
+        "sibling's body is the enclosing def's execution surface and "
+        "its callees must stay wired")
+
+
+def test_live_nested_body_sibling_attr_use_stays_wired(tmp_path):
+    """Round-27 RED — the attr twin: the sibling closure use rides an
+    ALIAS attr call made inside the live nested def's body."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/cattrleak.py").write_text(textwrap.dedent("""
+        import burhan.cattrmod as cattrmod
+
+        def process():
+            def a():
+                return b()
+            def b():
+                return cattrmod.attr_target_helper()
+            return a()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cattrmod.py").write_text(textwrap.dedent("""
+        def attr_target_helper():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.cattrleak import process
+
+        def main():
+            return process()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_cattrleak.py").write_text(
+        "from burhan.cattrmod import attr_target_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "attr_target_helper" not in flagged, (
+        "an alias attr call inside a sibling-of-live nested body is the "
+        "enclosing def's execution surface — it must keep routing the "
+        "aliased target")
+
+
+def test_unreached_private_method_does_not_wire_its_callees(tmp_path):
+    """Round-27 RED — the class-merge catch (b): a private method NO
+    live method ever reaches is DEAD surface; its callees must not look
+    production-wired through the class. The r26 class-merge extension
+    merged EVERY method (public AND private), so an unused private
+    method's callee hid from the sweep's report."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/privleak.py").write_text(textwrap.dedent("""
+        def important_helper():
+            return 1
+
+        class Widget:
+            def run(self):
+                return "ok"
+
+            def _internal_unused(self):
+                return important_helper()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.privleak import Widget
+
+        def main():
+            return Widget()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_privleak.py").write_text(
+        "from burhan.privleak import important_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "important_helper" in flagged, (
+        "a private method no live method ever reaches is DEAD surface — "
+        "its callees must not be wired through the class merge")
+
+
+def test_self_called_private_method_stays_live(tmp_path):
+    """Round-27 pin — the real repo shape (WeakRandomPhase._family_chain
+    → jrand.*): a private method reached via `self._x()` from a live
+    method keeps wiring its callees."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/selflive.py").write_text(textwrap.dedent("""
+        def jrand_style_helper():
+            return 1
+
+        class Widget:
+            def run(self):
+                return self._family_chain()
+
+            def _family_chain(self):
+                return jrand_style_helper()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.selflive import Widget
+
+        def main():
+            return Widget().run()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_selflive.py").write_text(
+        "from burhan.selflive import jrand_style_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "jrand_style_helper" not in flagged, (
+        "a private method reached via `self._x()` from a live method is "
+        "the class's execution surface — its callees must stay wired")
+
+
+def test_dunder_method_stays_live_surface(tmp_path):
+    """Round-27 pin — `__init__` is framework-dispatched (the constructor
+    runs on every instantiation): its calls are the class's execution
+    surface even though no method ever calls `self.__init__()`."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/dunderlive.py").write_text(textwrap.dedent("""
+        def ctor_used_helper():
+            return 1
+
+        class Widget:
+            def __init__(self):
+                self.v = ctor_used_helper()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.dunderlive import Widget
+
+        def main():
+            return Widget()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_dunderlive.py").write_text(
+        "from burhan.dunderlive import ctor_used_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "ctor_used_helper" not in flagged, (
+        "`__init__` is runtime-dispatched on instantiation — its calls "
+        "are the class's execution surface")
+
+
+def test_private_chain_transitive_self_calls_stay_live(tmp_path):
+    """Round-27 pin — liveness through self-calls is TRANSITIVE: run →
+    self._step_one() → self._step_two() — the whole chain is the class's
+    execution surface."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/chainlive.py").write_text(textwrap.dedent("""
+        def chain_leaf_helper():
+            return 1
+
+        class Widget:
+            def run(self):
+                return self._step_one()
+
+            def _step_one(self):
+                return self._step_two()
+
+            def _step_two(self):
+                return chain_leaf_helper()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.chainlive import Widget
+
+        def main():
+            return Widget().run()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_chainlive.py").write_text(
+        "from burhan.chainlive import chain_leaf_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "chain_leaf_helper" not in flagged, (
+        "a private→private self-call chain from a live method is the "
+        "class's execution surface — the leaf's callees must stay wired")
+
+
+def test_value_loaded_private_method_stays_live(tmp_path):
+    """Round-27 pin — the value-load twin: a private method handed out
+    as a VALUE (`handlers = [self._monitor]`) is dispatched by whoever
+    receives it — its body is the class's execution surface."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/valuelive2.py").write_text(textwrap.dedent("""
+        def value_target_helper():
+            return 1
+
+        class Widget:
+            def run(self):
+                handlers = [self._monitor]
+                return handlers
+
+            def _monitor(self):
+                return value_target_helper()
+        """), encoding="utf-8")
+    (tmp_path / "burhan/cli.py").write_text(textwrap.dedent("""
+        from burhan.valuelive2 import Widget
+
+        def main():
+            return Widget().run()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / "tests/test_valuelive2.py").write_text(
+        "from burhan.valuelive2 import value_target_helper\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "value_target_helper" not in flagged, (
+        "a private method loaded as a VALUE via self is dispatched at "
+        "runtime — its callees must stay wired")
+
+
+def test_aliased_package_submodule_import_resolves(tmp_path):
+    """Round-27 RED — the import-resolution catch (c), verbatim shape:
+    `from burhan import impact as impact_mod` + `impact_mod.
+    execute_impact_probes()`. The from-import logic only resolved
+    module-as-FILE, so the aliased SUBMODULE binding never resolved and
+    a genuinely wired public function looked unreachable."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/impact.py").write_text(textwrap.dedent("""
+        def execute_impact_probes():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "scripts/run_impact.py").write_text(textwrap.dedent("""
+        from burhan import impact as impact_mod
+
+        def main():
+            return impact_mod.execute_impact_probes()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(
+        "jobs:\n  x:\n    steps:\n"
+        "      - run: python3 scripts/run_impact.py\n"
+        "      - run: python3 -m burhan.cli\n", encoding="utf-8")
+    (tmp_path / "tests/test_impact.py").write_text(
+        "from burhan.impact import execute_impact_probes\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "execute_impact_probes" not in flagged, (
+        "`from burhan import impact as impact_mod` must resolve to the "
+        "submodule file — the aliased attr call in an entry def is real "
+        "wiring")
+
+
+def test_unaliased_package_submodule_import_resolves(tmp_path):
+    """Round-27 RED — the unaliased twin: `from burhan import impact` +
+    `impact.execute_impact_probes()`."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/impact.py").write_text(textwrap.dedent("""
+        def execute_impact_probes():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "scripts/run_impact.py").write_text(textwrap.dedent("""
+        from burhan import impact
+
+        def main():
+            return impact.execute_impact_probes()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(
+        "jobs:\n  x:\n    steps:\n"
+        "      - run: python3 scripts/run_impact.py\n"
+        "      - run: python3 -m burhan.cli\n", encoding="utf-8")
+    (tmp_path / "tests/test_impact.py").write_text(
+        "from burhan.impact import execute_impact_probes\n",
+        encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "execute_impact_probes" not in flagged, (
+        "`from burhan import impact` (no alias) must resolve to the "
+        "submodule file like the aliased form")
+
+
+def test_package_init_symbol_from_import_resolves(tmp_path):
+    """Round-27 RED — `from burhan.race import register` where race is a
+    PACKAGE dir: the symbol lives in race/__init__.py. The old resolution
+    only resolved module-as-FILE — a package dir resolved nothing, so a
+    genuinely wired public function looked unreachable."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/race").mkdir()
+    (tmp_path / "burhan/race/__init__.py").write_text(textwrap.dedent("""
+        def register():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "scripts/run_race_reg.py").write_text(textwrap.dedent("""
+        from burhan.race import register
+
+        def main():
+            return register()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(
+        "jobs:\n  x:\n    steps:\n"
+        "      - run: python3 scripts/run_race_reg.py\n"
+        "      - run: python3 -m burhan.cli\n", encoding="utf-8")
+    (tmp_path / "tests/test_race_reg.py").write_text(
+        "from burhan.race import register\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "register" not in flagged, (
+        "`from burhan.race import register` must resolve to the package "
+        "__init__ — a bare call of it in an entry def is real wiring")
+
+
+def test_relative_submodule_import_resolves(tmp_path):
+    """Round-27 RED — the relative twin: `from .race import engine as
+    engine_mod` inside an engine module (race is a PACKAGE dir) must
+    resolve the submodule so the real `engine_mod.fire_probe()` attr
+    wiring routes the target."""
+    build_mini_tree(tmp_path)
+    (tmp_path / "burhan/race").mkdir()
+    (tmp_path / "burhan/race/engine.py").write_text(textwrap.dedent("""
+        def fire_probe():
+            return 1
+        """), encoding="utf-8")
+    (tmp_path / "burhan/hostmod.py").write_text(textwrap.dedent("""
+        from .race import engine as engine_mod
+
+        def run_host():
+            return engine_mod.fire_probe()
+        """), encoding="utf-8")
+    (tmp_path / "scripts/run_host_entry.py").write_text(textwrap.dedent("""
+        from burhan.hostmod import run_host
+
+        def main():
+            return run_host()
+
+        if __name__ == "__main__":
+            main()
+        """), encoding="utf-8")
+    (tmp_path / ".github/workflows/ci.yml").write_text(
+        "jobs:\n  x:\n    steps:\n"
+        "      - run: python3 scripts/run_host_entry.py\n"
+        "      - run: python3 -m burhan.cli\n", encoding="utf-8")
+    (tmp_path / "tests/test_hostmod.py").write_text(
+        "from burhan.race.engine import fire_probe\n", encoding="utf-8")
+    flagged, _ = _flagged_in(tmp_path)
+    assert "run_monitor_cycle" in flagged
+    assert "fire_probe" not in flagged, (
+        "`from .race import engine as engine_mod` (a relative submodule "
+        "of a package dir) must resolve to the submodule file — the "
+        "attr call in the routed def is real wiring")
