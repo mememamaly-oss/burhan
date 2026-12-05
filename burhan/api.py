@@ -15,11 +15,25 @@ Endpoints:
 Security posture (a scanner's control plane must not become the vulnerability):
   - Binds 127.0.0.1 by default.
   - Binding a non-loopback host REQUIRES --token; requests must carry X-Auth-Token.
+  - D11 (2026-12-03): every POST /api/scans target passes the SAME
+    authorized-targets registry gate the CLI scan command enforces
+    (`require_authorized`/`authorize`) BEFORE the scan layer is built:
+    a refused target gets NO BurhanScanner, NO OAST channel, and ZERO
+    scan requests to it (no probe, no connection, no redirect — the
+    object that issues scan requests never comes into existence).
+    The gate itself MAY resolve the target hostname while CLASSIFYING
+    it (socket.getaddrinfo inside authorize() →
+    _is_loopback_or_private): that is classification traffic, never
+    scan traffic — pinned by
+    tests/test_api_authorization_gate.py
+    (test_gate_classification_dns_is_not_scan_activity).
+    An unauthorized target gets a 403 structured refusal; a
+    missing/corrupt registry fails CLOSED.
   - The scan target is still enforced by the Scope engine (private-space blocked
     unless explicitly allowed per scan request).
 """
 from __future__ import annotations
-import json, threading, time
+import json, os, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
@@ -38,7 +52,40 @@ def launch_scan(store: Store, target: str, max_pages: int = 25, allow_private: b
                 timeout: float = 12.0, seed: str | None = None, strategy_path: str | None = None) -> dict:
     """Create the scanner, register its run_id, and execute in a daemon thread.
     Phase 52: channel-aware OAST arming — local listener for lab targets, PUBLIC
-    webhook channel for remote targets (auto policy, honest None on outage)."""
+    webhook channel for remote targets (auto policy, honest None on outage).
+
+    D11 (2026-12-03): the unified authorized-targets gate. The REST API is a
+    live-scan entry point exactly like the CLI scan command and the SaaS
+    engine spawn (engine.ts spawns the CLI, which runs this same gate via
+    require_authorized → authorize). The registry is the ONLY source of
+    truth for what may be scanned live, and it decides BEFORE the scan
+    layer is built: a refused target gets NO make_oast channel and NO
+    BurhanScanner, so ZERO scan requests reach it BY CONSTRUCTION (no
+    probe, no connection, no redirect). The gate itself MAY resolve the
+    target hostname while classifying it (getaddrinfo inside
+    authorize() → _is_loopback_or_private) — classification traffic,
+    never scan traffic; the refusal boundary (no scanner, no OAST, no
+    scan request) is what the tests pin. REST and CLI share one policy."""
+    # THE GATE — first statement, before make_oast/BurhanScanner: the objects
+    # below it are the scan layer that would touch the network, and they must
+    # never come into existence for a target the registry refuses.
+    from .authorized_targets import (DEFAULT_REGISTRY as _AT_REG, authorize)
+    try:
+        _ok, _reason, _entry_id = authorize(
+            target,
+            registry_path=os.environ.get("BURHAN_AUTHORIZED_TARGETS") or _AT_REG)
+    except SystemExit:  # intentional swallow — the CLI gate's LOUD exit converts to a structured fail-closed refusal below (an HTTP worker must answer the client, not die silently)
+        # authorize() fails LOUD via load_registry (missing/corrupt registry →
+        # banner + SystemExit(2), the CLI gate's own contract). An HTTP worker
+        # thread must not die with the client hanging on an open connection:
+        # convert to a structured refusal — still fail-closed (no scan,
+        # zero requests). The banner itself already went to stdout+stderr.
+        return {"error": "target refused: the authorized-targets registry is "
+                         "missing or corrupt (fail-closed)",
+                "refused": True}
+    if not _ok:
+        return {"error": "target refused by the authorized-targets gate: " + _reason,
+                "refused": True}
     from .core import is_private_ip
     from urllib.parse import urlparse
     from .oast import make_oast
@@ -293,6 +340,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                               allow_private=bool(body.get("allow_private", False)),
                               timeout=float(body.get("timeout", 12.0)),
                               seed=body.get("seed"))
+            # D11: a registry refusal is an AUTHORIZATION failure — 403, not
+            # 202 (accepted-for-scanning) and not 503 (overload semantics).
+            if res.get("refused"):
+                return self._json(res, 403)
             return self._json(res, 202 if "run_id" in res else 503)
         return self._json({"error": "not found"}, 404)
 
