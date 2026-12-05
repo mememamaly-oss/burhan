@@ -1,5 +1,5 @@
 {
- "total": 419,
+ "total": 426,
  "hits": [
   {
    "file": "burhan/apath.py",
@@ -133,7 +133,17 @@
   },
   {
    "file": "burhan/authorized_targets.py",
-   "line": 108,
+   "line": 126,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_is_loopback",
+   "detail": "body=Return, exception unused",
+   "ledger": "AP-014",
+   "verdict": "LEDGERED(fail-closed-default)"
+  },
+  {
+   "file": "burhan/authorized_targets.py",
+   "line": 138,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_is_loopback_or_private",
@@ -513,17 +523,17 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 147,
+   "line": 162,
    "class": "TOCTOU",
    "code": "authz_cfg = json.load(open(_azp))",
    "func": "<module>",
-   "detail": "check(_azp) at line 146 then use",
+   "detail": "check(_azp) at line 161 then use",
    "ledger": "AP-044",
    "verdict": "LEDGERED(state-load-race)"
   },
   {
    "file": "burhan/cli.py",
-   "line": 274,
+   "line": 289,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "repair_demo",
@@ -533,7 +543,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 866,
+   "line": 905,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — fall through to default",
    "func": "main._sigint_burhan",
@@ -543,7 +553,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 927,
+   "line": 981,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — flag check must never mask results",
    "func": "main",
@@ -553,7 +563,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 1097,
+   "line": 1156,
    "class": "FIRST[0-call]",
    "code": "n = len(sarif.get(\"runs\", [{}])[0].get(\"results\", [])) if \"runs\" in sarif else 0",
    "func": "main",
@@ -563,7 +573,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 1208,
+   "line": 1267,
    "class": "BREAK",
    "code": "break",
    "func": "main",
@@ -573,7 +583,7 @@
   },
   {
    "file": "burhan/cli.py",
-   "line": 1210,
+   "line": 1269,
    "class": "BREAK",
    "code": "break",
    "func": "main",
@@ -2113,7 +2123,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 322,
+   "line": 321,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_race_battery.planner_gate",
@@ -2123,7 +2133,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 881,
+   "line": 884,
    "class": "BREAK",
    "code": "break",
    "func": "_run_phases",
@@ -2133,7 +2143,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 1139,
+   "line": 1142,
    "class": "BREAK",
    "code": "break",
    "func": "_run_phases",
@@ -2143,7 +2153,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 1352,
+   "line": 1355,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "_run_phases",
@@ -2153,7 +2163,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2157,
+   "line": 2160,
    "class": "BREAK",
    "code": "break",
    "func": "_base_engine",
@@ -2163,7 +2173,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2255,
+   "line": 2267,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001 — teardown must never mask",
    "func": "run",
@@ -2173,7 +2183,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2261,
+   "line": 2273,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:  # noqa: BLE001",
    "func": "run",
@@ -2183,7 +2193,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2297,
+   "line": 2322,
    "class": "BREAK",
    "code": "break",
    "func": "doctor",
@@ -2193,7 +2203,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2303,
+   "line": 2328,
    "class": "BREAK",
    "code": "break",
    "func": "doctor",
@@ -2203,7 +2213,7 @@
   },
   {
    "file": "burhan/orchestrator.py",
-   "line": 2469,
+   "line": 2497,
    "class": "FIRST[0]",
    "code": "assert len(hits) == 1 and \"…\" in hits[0].evidence[0].detail and \"BBBB\" not in hits[0].evidence[0].detail",
    "func": "doctor",
@@ -2870,7 +2880,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1295,
+   "line": 1307,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2879,7 +2889,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1328,
+   "line": 1340,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2888,7 +2898,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1348,
+   "line": 1360,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2897,7 +2907,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1362,
+   "line": 1374,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -2906,7 +2916,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1377,
+   "line": 1389,
    "class": "FIRST[0-call]",
    "code": "uid_in = form.get(\"uid\", [\"\"])[0]",
    "func": "do_POST",
@@ -2915,7 +2925,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1378,
+   "line": 1390,
    "class": "FIRST[0-call]",
    "code": "pw_in = form.get(\"passw\", [\"\"])[0]",
    "func": "do_POST",
@@ -2924,7 +2934,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1381,
+   "line": 1393,
    "class": "FIRST[0-call]",
    "code": "or form.get(\"csrfToken\", [\"\"])[0] != s[\"csrf\"]",
    "func": "do_POST",
@@ -2933,7 +2943,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1402,
+   "line": 1414,
    "class": "FIRST[0-call]",
    "code": "if form.get(\"csrfToken\", [\"\"])[0] != s[\"csrf\"]:",
    "func": "do_POST",
@@ -2942,7 +2952,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1407,
+   "line": 1419,
    "class": "FIRST[0-call]",
    "code": "acct = form.get(\"acct\", [\"800001\"])[0] or \"800001\"",
    "func": "do_POST",
@@ -2951,7 +2961,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1421,
+   "line": 1433,
    "class": "FIRST[0-call]",
    "code": "amount = _wf_amount(form.get(\"amount\", [\"\"])[0])",
    "func": "do_POST",
@@ -2960,7 +2970,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1431,
+   "line": 1443,
    "class": "FIRST[0-call]",
    "code": "acct = form.get(\"acct\", [\"800001\"])[0] or \"800001\"   # no draft check",
    "func": "do_POST",
@@ -2969,7 +2979,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1439,
+   "line": 1451,
    "class": "FIRST[0-call]",
    "code": "_wfm = form.get(\"wfWalkMarker\", [\"\"])[0]",
    "func": "do_POST",
@@ -2978,7 +2988,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1464,
+   "line": 1476,
    "class": "FIRST[0-call]",
    "code": "tid = (form.get(\"tid\", [\"\"])[0] or \"\").strip()",
    "func": "do_POST",
@@ -2987,7 +2997,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1480,
+   "line": 1492,
    "class": "FIRST[0-call]",
    "code": "tid = (form.get(\"tid\", [\"\"])[0] or \"\").strip()",
    "func": "do_POST",
@@ -2996,7 +3006,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1481,
+   "line": 1493,
    "class": "FIRST[0-call]",
    "code": "amt_raw = (form.get(\"amount\", [\"\"])[0] or \"\").strip()",
    "func": "do_POST",
@@ -3005,7 +3015,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1482,
+   "line": 1494,
    "class": "FIRST[0-call]",
    "code": "mode = (form.get(\"mode\", [\"ach\"])[0] or \"ach\")[:24]",
    "func": "do_POST",
@@ -3014,7 +3024,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1565,
+   "line": 1577,
    "class": "FIRST[0-call]",
    "code": "acct = form.get(\"acct\", [\"800001\"])[0] or \"800001\"",
    "func": "do_POST",
@@ -3023,16 +3033,7 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1581,
-   "class": "SILENT_EXCEPT",
-   "code": "except Exception:",
-   "func": "do_POST",
-   "detail": "body=Return, exception unused",
-   "verdict": "NON_ENGINE"
-  },
-  {
-   "file": "fixtures/vulnapp.py",
-   "line": 1590,
+   "line": 1593,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -3050,7 +3051,16 @@
   },
   {
    "file": "fixtures/vulnapp.py",
-   "line": 1630,
+   "line": 1614,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "do_POST",
+   "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "fixtures/vulnapp.py",
+   "line": 1642,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "do_POST",
@@ -3392,7 +3402,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 91,
+   "line": 122,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._t",
@@ -3401,7 +3411,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 136,
+   "line": 181,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._json_or_none",
@@ -3410,7 +3420,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 153,
+   "line": 198,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._reg",
@@ -3419,7 +3429,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 171,
+   "line": 216,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._mon",
@@ -3428,7 +3438,7 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 190,
+   "line": 235,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._rate",
@@ -3437,11 +3447,47 @@
   },
   {
    "file": "scripts/fuzz_parsers.py",
-   "line": 202,
+   "line": 247,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "run_campaigns._repro",
    "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 279,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns._http_headers",
+   "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 306,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns._htmlfuzz",
+   "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/fuzz_parsers.py",
+   "line": 332,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "run_campaigns._sarif_mut",
+   "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
+   "file": "scripts/generate_report_signing_key.py",
+   "line": 70,
+   "class": "FIRST[0-call]",
+   "code": "if existing and existing.splitlines()[0].strip() != pub.hex():",
+   "func": "main",
+   "detail": "first pick of a call result",
    "verdict": "NON_ENGINE"
   },
   {
@@ -3697,8 +3743,17 @@
    "verdict": "NON_ENGINE"
   },
   {
+   "file": "tests/test_modernsec2.py",
+   "line": 560,
+   "class": "BREAK",
+   "code": "break",
+   "func": "test_adversarial_A6_pinned_public_fetch_never_hits_internal",
+   "detail": "loop break — verdict semantics reviewed",
+   "verdict": "NON_ENGINE"
+  },
+  {
    "file": "tests/test_network_policy.py",
-   "line": 133,
+   "line": 136,
    "class": "FIRST[0-call]",
    "code": "assert eng._scope_ok(\"http://example.com/admin/x\")[0] is False",
    "func": "test_scope_gate_denied_paths_and_ports",
@@ -3707,7 +3762,7 @@
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 134,
+   "line": 137,
    "class": "FIRST[0-call]",
    "code": "assert eng._scope_ok(\"http://example.com:8080/x\")[0] is False",
    "func": "test_scope_gate_denied_paths_and_ports",
@@ -3716,7 +3771,7 @@
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 135,
+   "line": 138,
    "class": "FIRST[0-call]",
    "code": "assert eng._scope_ok(\"http://example.com/x\")[0] is True",
    "func": "test_scope_gate_denied_paths_and_ports",
@@ -3725,7 +3780,7 @@
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 141,
+   "line": 144,
    "class": "FIRST[0-call]",
    "code": "assert eng._scope_ok(\"http://127.0.0.1:8777/\")[0] is True",
    "func": "test_scope_gate_allow_private_is_explicit",
@@ -3734,29 +3789,29 @@
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 222,
+   "line": 225,
    "class": "TOCTOU",
    "code": "ast.parse(open(path).read())  # syntax-valid",
    "func": "<module>",
-   "detail": "check(path) at line 221 then use",
+   "detail": "check(path) at line 224 then use",
    "verdict": "NON_ENGINE"
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 228,
+   "line": 231,
    "class": "TOCTOU",
    "code": "gt = json.load(open(path))",
    "func": "<module>",
-   "detail": "check(path) at line 227 then use",
+   "detail": "check(path) at line 230 then use",
    "verdict": "NON_ENGINE"
   },
   {
    "file": "tests/test_network_policy.py",
-   "line": 235,
+   "line": 238,
    "class": "TOCTOU",
    "code": "data = json.load(open(path))",
    "func": "<module>",
-   "detail": "check(path) at line 234 then use",
+   "detail": "check(path) at line 237 then use",
    "verdict": "NON_ENGINE"
   },
   {
@@ -3985,6 +4040,15 @@
    "verdict": "NON_ENGINE"
   },
   {
+   "file": "tests/test_r20_concurrent_writers.py",
+   "line": 72,
+   "class": "SILENT_EXCEPT",
+   "code": "except Exception:",
+   "func": "_tail",
+   "detail": "body=Return, exception unused",
+   "verdict": "NON_ENGINE"
+  },
+  {
    "file": "tests/test_race_prober.py",
    "line": 63,
    "class": "BREAK",
@@ -4040,7 +4104,7 @@
   },
   {
    "file": "tools/independent_verify.py",
-   "line": 152,
+   "line": 141,
    "class": "SILENT_EXCEPT",
    "code": "except Exception:",
    "func": "ed25519_verify",
