@@ -2,16 +2,37 @@ name: Security ops (Scorecard / dependency review / SBOM)
 
 # PART 4 (owner order 2026-10-31): the free GitHub supply-chain surfaces,
 # wired permanently into CI:
-#   scorecard         — OSSF Scorecard CANNOT run here: the action proxy
-#                       does not resolve ossf/scorecard-action, and the
-#                       tool is github.com-public-only by design (this
-#                       repo is a private mirror). The job records that
-#                       limitation honestly each run. Weekly + on push.
+#   scorecard         — OSSF Scorecard REAL run (SARIF -> Security tab +
+#                       publish to api.securityscorecards.dev). This
+#                       repository is a PUBLIC github.com repository
+#                       (verified: visibility=public), which is exactly
+#                       the target Scorecard assesses.
+#                       HISTORY — the 2026-11-01 "environment limitation"
+#                       narrative was WRONG on both counts (fixed
+#                       2026-12-05, the independent audit's finding 7):
+#                         1. `ossf/scorecard-action@v2` failed to resolve
+#                            NOT because of an action proxy but because
+#                            the upstream repo has NO `v2` rolling tag —
+#                            only exact versions (run 41278076030 log:
+#                            "unable to find version `v2`"). Pinned to
+#                            the exact v2.6.0 commit SHA, the action
+#                            resolves normally.
+#                         2. The "private repository on this GitHub
+#                            instance" claim was false — the repo is
+#                            public on github.com, so Scorecard's
+#                            api.github.com checks and the
+#                            api.securityscorecards.dev publish flow are
+#                            both applicable by design.
+#                       Weekly + on push (default branch only).
 #   dependency-review — blocks merging a PR that introduces a dependency
 #                       with a KNOWN vulnerability (the preventive gate;
 #                       Dependabot alerts are the detective one).
-#   sbom              — SPDX SBOM from GitHub's own dependency graph,
-#                       attached to every release (enterprise-readiness).
+#   sbom              — SPDX SBOM from GitHub's own dependency graph:
+#                       attached to every release AND exported as a
+#                       per-run artifact on every default-branch push
+#                       (2026-12-05: was release/manual-only — a main
+#                       push had no SBOM snapshot until the next
+#                       release; now every default-branch head has one).
 
 on:
   pull_request:
@@ -27,59 +48,45 @@ permissions: read-all
 
 jobs:
   scorecard:
-    # First-run finding (2026-11-01, run 41278076030): this runner's action
-    # proxy cannot resolve `ossf/scorecard-action@v2` at all, and OSSF
-    # Scorecard is github.com-public-repo-only BY DESIGN — its checks query
-    # api.github.com and publish_results pushes to api.securityscorecards.dev
-    # — so it can never assess a private repository on this GitHub instance.
-    # The badge that read api.securityscorecards.dev was removed from the
-    # README for the same reason. This job therefore records the limitation
-    # explicitly instead of leaving a permanently-red main.
-    name: OSSF Scorecard — environment-limited (documented, see step summary)
+    # REAL run (2026-12-05): the SHA-pinned ossf/scorecard-action@v2.6.0
+    # assesses this PUBLIC repository. Results: SARIF -> this repo's
+    # Security tab (scorecard category) + published to
+    # api.securityscorecards.dev + kept as a run artifact.
+    name: OSSF Scorecard (SARIF -> Security tab + publish)
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     permissions:
+      # publish_results needs id-token (OIDC); the SARIF upload needs
+      # security-events; the checks read the repo/actions metadata.
+      security-events: write
+      id-token: write
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record the Scorecard limitation (verified twice)
-        run: |
-          cat > scorecard-limitation.md <<'EOF'
-          # OSSF Scorecard — not executable in this environment
-
-          Two independently verified blockers (2026-11-01, runs 41278059457
-          and 41278076030):
-
-          1. The runner's action proxy cannot resolve
-             `ossf/scorecard-action@v2` — the job fails at action
-             resolution, before any step runs.
-          2. Even with the action resolved, OSSF Scorecard assesses PUBLIC
-             github.com repositories: its checks call api.github.com and
-             the publish flow sends results to api.securityscorecards.dev.
-             This repository is a private repository on this GitHub
-             instance; it has no github.com API identity, so no Scorecard
-             run is possible by design, regardless of the action version.
-
-          Supply-chain coverage that IS in place here: CodeQL
-          security-extended (both languages, weekly + per push, results in
-          the Security tab), the engine's own SARIF dogfooded into the
-          Security tab (category burhan-engine-fixture), dependency review
-          on every PR (fail-on-severity: high), Dependabot weekly
-          (pip + npm), and the SPDX SBOM from the dependency graph
-          (attached to every release).
-          EOF
-          cat scorecard-limitation.md
-          {
-            echo "### OSSF Scorecard: not executable in this environment"
-            echo
-            echo "\`ossf/scorecard-action@v2\` is not resolvable by this runner's action proxy, and Scorecard is github.com-public-repo-only by design — this private mirror can never be its target. Full note in the \`scorecard-limitation\` artifact. In-place supply-chain coverage: CodeQL security-extended, engine SARIF dogfood, dependency review (PR), Dependabot weekly, SPDX SBOM."
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the Scorecard analysis
+        # SHA-pinned supply-chain practice (the upstream README's own
+        # recommendation). v2.6.0 — released 2026-11-19. NOTE: there is
+        # NO `v2` rolling tag upstream; only exact versions exist, which
+        # is what broke the original `@v2` attempt (run 41278076030).
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard-results.sarif
+          results_format: sarif
+          # PUBLIC repo (visibility=public): publishing is supported by
+          # design and gives the badge/verify endpoints their data.
+          publish_results: true
+      - name: Upload the SARIF to the Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: scorecard-results.sarif
+          category: scorecard
       - uses: actions/upload-artifact@v4
         with:
-          name: scorecard-limitation
-          path: scorecard-limitation.md
+          name: scorecard-results
+          path: scorecard-results.sarif
           if-no-files-found: error
 
   dependency-review:
@@ -97,9 +104,16 @@ jobs:
           fail-on-severity: high
 
   sbom:
-    name: SBOM (GitHub dependency graph, SPDX) -> release artifact
+    name: SBOM (GitHub dependency graph, SPDX) -> release artifact + main-push snapshot
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    # 2026-12-05: a default-branch push now also exports the SBOM (as a
+    # run artifact) — every main head has a snapshot, not only releases.
+    # The release-attachment step stays release-only (a release is the
+    # only place an asset can attach).
+    if: >-
+      github.event_name == 'release' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     permissions:
       contents: write
     steps:
