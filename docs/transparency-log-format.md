@@ -28,7 +28,7 @@ One JSON object per line with exactly these fields:
 | `scanner` | string | scanner identity string, e.g. `"burhan-core/4.4.0"` |
 | `target` | string | the scanned base URL |
 | `label` | string | human tag, e.g. `"fixture:vulnapp"` or `"juice-shop:20.3.0"` |
-| `seed` | string | the run seed — **public by design** (it is embedded in every report; it derives the per-run report key, §6) |
+| `seed` | string | the run seed — **public by design** (it is embedded in every report; since the report-signing key-separation fix it is NOT key material — §6) |
 | `findings_count` | int | number of findings in the run |
 | `merkle_root` | string | 64 lowercase hex — Merkle root over the canonical findings (§4) |
 | `timestamp_ms` | int | UTC milliseconds, set by the signer at signing time (declared; verifiers do not check it against a clock) |
@@ -134,29 +134,66 @@ Directory `evidence/transparency-log/<run_id>/` containing:
 ## 6. The per-report audit block (optional cross-check)
 
 Enriched scan reports carry an `audit` object with `merkle_root`,
-`findings_count`, `public_key_b64`, `signature_b64`. Its verification
-recipe (embedded verbatim in every enriched report):
+`findings_count`, `algorithm`, `leaf_spec`, `signature_scheme`,
+`signed_message_spec`, `document_digest`, `signature_status`,
+`key_source`, `key_id`, `public_key_b64`, `signature_b64`, `recipe`.
+There are two schemes on the wire; a verifier must handle both.
+
+### 6a. Current scheme (v3 — full document, pinned key)
 
 1. The Merkle root is computed exactly as §4.
-2. The keypair is derived from the run seed — HKDF-SHA256
-   (RFC 5869, extract-then-expand, output length 32) with
-   `salt = "Burhan-axis14-ed25519-HKDF-SHA256-v1"` (UTF-8 bytes),
-   `info = "axis14-ed25519-keypair"` (UTF-8 bytes), and IKM = the seed:
-   a seed that is ≥64 characters, even-length ASCII hex decodes as hex;
-   any other seed uses its UTF-8 bytes (and must be ≥32 bytes).
+2. The signing key is a 32-byte secret provisioned OUT-OF-BAND (the
+   environment variable `BURHAN_REPORT_SIGNING_KEY_HEX`); it is NEVER
+   derived from any published value — in particular NOT from the run
+   seed, which stays public report data (reproducibility material
+   only). See `docs/REPORT_SIGNING.md` for provisioning, pinning,
+   rotation and revocation.
 3. The signed digest is
-   `SHA256( run_id || 0x00 || merkle_root || 0x00 || findings_count || 0x00 || canon({"run_id","seed","scanner","target"}) )`
-   where `findings_count` is decimal ASCII and the last component is the
+   `SHA256( run_id || 0x00 || merkle_root || 0x00 || findings_count || 0x00 || canon({"run_id","seed","scanner","target"}) || 0x00 || document_digest )`
+   where `findings_count` is decimal ASCII, the fourth component is the
    canonical JSON of the four identity fields
    (`{"run_id":…,"scanner":…,"seed":…,"target":…}` — sorted keys,
-   compact).
+   compact), and `document_digest` = SHA256 over the canonical JSON of
+   the WHOLE report document minus its own `audit` section, with the
+   declared document-volatile keys (the timing/free-form note keys —
+   but NOT the `stats` container or `requests` counters, which stay
+   covered) stripped recursively and any bytes value mapped to hex.
 4. `signature_b64` is the RFC 8032 Ed25519 signature of that 32-byte
-   digest under the derived key; `public_key_b64` must equal the derived
+   digest under the provisioned key; `public_key_b64` is the matching
    public key.
+5. Verification MUST pin an out-of-band trusted public key
+   (`keys/report-pubkey.hex` — a keyring: first line = current signing
+   key, further lines = trusted history). The embedded
+   `public_key_b64` is cross-checked against the pinned keyring, NEVER
+   trusted on its own (a key carried by the report proves nothing
+   about who signed it). Unsigned reports and signed blocks WITHOUT
+   `document_digest` (a v2, findings-only-scope shape) are REJECTED by
+   default; the v3 document digest makes the signature cover every
+   non-volatile section of the report (`race_analysis`,
+   `symbolic_analysis`, aggregate counters, …), not just the findings
+   list.
 
-The per-run key is derived from a PUBLIC seed: it proves integrity of
-the report against its own recorded run — it is not an identity system.
-Identity and ordering come from the transparency log's project key (§3).
+### 6b. Legacy scheme (pre-fix reports — forensic only)
+
+Reports produced before the key-separation fix (2026-12-02) carry a
+keypair DERIVED from the run seed — HKDF-SHA256 (RFC 5869,
+extract-then-expand, output length 32) with
+`salt = "SENTINEL-axis14-ed25519-HKDF-SHA256-v1"` (UTF-8 bytes),
+`info = "axis14-ed25519-keypair"` (UTF-8 bytes), and IKM = the seed:
+a seed that is ≥64 characters, even-length ASCII hex decodes as hex;
+any other seed uses its UTF-8 bytes (and must be ≥32 bytes). Their
+signed digest omits the `document_digest` component (the 4-part
+message of step 3 above).
+
+Because the seed is embedded in the report BY DESIGN, anyone holding a
+legacy report could re-derive the private key, tamper the findings and
+re-sign: legacy blocks are REJECTED by default and accepted only with
+`--allow-legacy-seed-derived`, with the verdict reported as
+`legacy-insecure` to keep the weakness visible.
+
+For either scheme, the audit block proves integrity of the report
+against its own recorded run under the SIGNING key; identity and
+ordering come from the transparency log's project key (§3).
 
 ## 7. Key management and rotation
 
@@ -184,8 +221,16 @@ python3 tools/independent_verify.py verify-log  transparency-log/log.jsonl \
         --pubkey transparency-log/pubkey.hex
 python3 tools/independent_verify.py verify-bundle evidence/transparency-log/<run_id> \
         --pubkey transparency-log/pubkey.hex --log transparency-log/log.jsonl
-python3 tools/independent_verify.py verify-report <any enriched result.json>
+python3 tools/independent_verify.py verify-report <any enriched result.json> \
+        --pubkey keys/report-pubkey.hex
+# forensic inspection of a pre-fix (legacy seed-derived) report only:
+python3 tools/independent_verify.py verify-report <result.json> \
+        --pubkey keys/report-pubkey.hex --allow-legacy-seed-derived
 ```
+
+`verify-report` REQUIRES the pinned report-signing keyring
+(`keys/report-pubkey.hex` — §6a); a signature alone proves nothing
+without an independently trusted key.
 
 Exit code `0` = verified; `1` = verification failed (reason printed);
 `2` = IO/usage error.
