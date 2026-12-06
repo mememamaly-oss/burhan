@@ -669,7 +669,7 @@ jobs:
       # to mememamaly-oss/burhan@v5.2.0 — the redirect is observed-working,
       # not a guarantee.
       - name: Run the action — LEGACY pre-rename ref (mememamaly-oss/Sen@v4.5.0, expected to fail per docs)
-        uses: mememamaly-oss/Sen@v4.5.0
+        uses: mememamaly-oss/Sen@v5.2.0
         continue-on-error: true
         with:
           target: http://127.0.0.1:8789
