@@ -346,7 +346,7 @@ jobs:
           python3 -m burhan.cli compliance --json > "$F/compliance.json"
 
       - name: Upload scan artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fixture-scan
           path: |
@@ -447,7 +447,7 @@ jobs:
         run: python3 scripts/ci_real_target_scan.py --base http://127.0.0.1:3000 --out-dir "$RUNNER_TEMP/real" --floor evidence/real-targets/juice-shop/floor.json
 
       - name: Upload real-target artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: real-target-juiceshop
           path: |
@@ -494,7 +494,7 @@ jobs:
 
       - name: Upload reproducibility attestations
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reproducibility-attestation
           path: |
@@ -560,7 +560,7 @@ jobs:
           fi
 
       - name: Upload the signed entry + bundle (adopted into the repo by the gated push)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: transparency-entry
           path: |

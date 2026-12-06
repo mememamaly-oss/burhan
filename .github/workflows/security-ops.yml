@@ -91,7 +91,7 @@ jobs:
         with:
           sarif_file: scorecard-results.sarif
           category: scorecard
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: scorecard-results
           path: scorecard-results.sarif
@@ -148,7 +148,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release upload "$TAG" sbom.spdx.json --clobber -R "$REPO"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom-spdx
           path: sbom.spdx.json
