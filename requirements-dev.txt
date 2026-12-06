@@ -25,4 +25,4 @@ hypothesis>=6.100
 # tests/test_license_metadata_consistency.py (parses .github/dependabot.yml
 # so a silently-broken Dependabot config turns CI red instead of silently
 # stopping updates). The engine itself never imports it.
-PyYAML>=6.0
+PyYAML>=6.0.4
